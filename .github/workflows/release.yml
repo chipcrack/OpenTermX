@@ -9,120 +9,160 @@ on:
 jobs:
   build:
     permissions:
-      contents: write
-    continue-on-error: ${{ matrix.experimental || false }}
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            args: --bundles app,dmg
-            bundle_label: macos
-          - platform: ubuntu-22.04
-            args: --bundles deb
-            bundle_label: linux-deb
-          - platform: ubuntu-22.04
-            args: --bundles appimage
-            bundle_label: linux-appimage
-            experimental: true
-          - platform: windows-latest
-            args: --bundles msi,nsis
-            bundle_label: windows
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+            bin_asset: opentermx-linux-x86_64
+            formats: deb,appimage
+          - name: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            arch: aarch64
+            bin_asset: opentermx-macos-aarch64
+            formats: dmg
+          - name: macos-x86_64
+            os: macos-14
+            target: x86_64-apple-darwin
+            arch: x86_64
+            bin_asset: opentermx-macos-x86_64
+            formats: dmg
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x86_64
+            bin_asset: opentermx-windows-x86_64.exe
+            formats: nsis
 
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Validate release tag and app versions
+      - name: Validate release tag matches Cargo.toml version
         shell: bash
         run: |
-          node --input-type=commonjs <<'NODE'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const readJson = (path) => JSON.parse(fs.readFileSync(path, 'utf8'));
-          const version = readJson('src-tauri/tauri.conf.json').version;
-          assert.equal(process.env.GITHUB_REF_TYPE, 'tag',
-            'Run this workflow on a version tag, including when using workflow_dispatch.');
-          assert.equal(process.env.GITHUB_REF_NAME, `v${version}`,
-            'The release tag must match the version in src-tauri/tauri.conf.json.');
-          assert.equal(readJson('package.json').version, version,
-            'package.json and tauri.conf.json versions must match.');
-          const cargoPackage = fs.readFileSync('src-tauri/Cargo.toml', 'utf8')
-            .split(/^\[package\]\s*$/m)[1]?.split(/^\[/m)[0];
-          const cargoVersion = cargoPackage?.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-          assert.equal(cargoVersion, version,
-            'Cargo.toml and tauri.conf.json versions must match.');
-          console.log(`Validated release v${version}`);
-          NODE
+          VERSION=$(awk -F'"' '/^\[package\]/{p=1} p && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          echo "Cargo.toml version: $VERSION"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+              echo "Error: tag ${GITHUB_REF_NAME} does not match Cargo.toml version v${VERSION}" >&2
+              exit 1
+            fi
+          fi
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
 
       - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
             build-essential \
-            curl \
-            wget \
-            file \
-            patchelf \
-            xdg-utils \
-            libxdo-dev \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libgtk-3-dev \
             libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
+            patchelf \
+            file
 
-      - name: Install frontend dependencies
-        run: npm install
+      - name: Run unit tests
+        if: matrix.name != 'macos-x86_64'
+        run: cargo test --locked
 
-      - name: Verify SSH crypto compatibility
+      - name: Build native release binary
+        run: cargo build --release --locked --bin opentermx --target ${{ matrix.target }}
+
+      - name: Install cargo-packager
+        uses: taiki-e/install-action@cargo-packager
+
+      - name: Package installers and collect release assets
+        shell: bash
         run: |
-          npm run build
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --release --test ssh_crypto
+          mkdir -p release-artifacts
+          BIN_EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN_EXT=".exe"
+          fi
 
-      - name: Build and publish Tauri bundles
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Para firmar y notarizar macOS en el futuro, descomenta estas variables
-          # y crea los siguientes secrets en GitHub Actions:
-          # APPLE_ID: correo de la cuenta Apple Developer
-          # APPLE_PASSWORD: app-specific password del Apple ID
-          # APPLE_TEAM_ID: Team ID de Apple Developer
-          # APPLE_CERTIFICATE: certificado Developer ID Application exportado en base64
-          # APPLE_CERTIFICATE_PASSWORD: password del archivo .p12
-          # KEYCHAIN_PASSWORD: password temporal para el keychain del runner
-          #
-          # APPLE_ID: ${{ secrets.APPLE_ID }}
-          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          # APPLE_SIGNING_IDENTITY: "Developer ID Application: Tu Nombre o Empresa (TEAMID)"
+          # Copy standalone binary for in-place self-update
+          cp "target/${{ matrix.target }}/release/opentermx${BIN_EXT}" "release-artifacts/${{ matrix.bin_asset }}"
+
+          # Copy binary into target/release so cargo-packager finds it uniformly
+          mkdir -p target/release
+          cp "target/${{ matrix.target }}/release/opentermx${BIN_EXT}" "target/release/opentermx${BIN_EXT}"
+
+          # Build platform installers with embedded icons
+          cargo packager --release --formats ${{ matrix.formats }} --target ${{ matrix.target }} || \
+            cargo packager --release --formats ${{ matrix.formats }}
+
+          # Collect packaged installers
+          shopt -s nullglob
+          for f in target/packager/*.deb target/packager/*.AppImage target/packager/*.exe target/packager/*.msi; do
+            cp "$f" release-artifacts/
+          done
+          for f in target/packager/*.dmg; do
+            base=$(basename "$f")
+            # Ensure macOS DMG filenames distinguish architecture cleanly
+            if [[ "$base" != *"${{ matrix.arch }}"* ]]; then
+              cp "$f" "release-artifacts/OpenTermX_${APP_VERSION}_${{ matrix.arch }}.dmg"
+            else
+              cp "$f" "release-artifacts/$base"
+            fi
+          done
+          ls -lh release-artifacts/
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: OpenTermX ${{ github.ref_name }}
-          releaseBody: See the assets attached to this release to install OpenTermX on your platform.
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          name: release-${{ matrix.name }}
+          path: release-artifacts/*
+          if-no-files-found: error
 
-      # Si más adelante decides firmar macOS, añade antes del paso anterior un bloque
-      # para importar el certificado .p12 al keychain del runner y resolver la identidad
-      # Developer ID Application. Por ahora este workflow construye macOS sin firma.
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt for auto-updater verification
+        shell: bash
+        run: |
+          cd all-artifacts
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: OpenTermX ${{ github.ref_name }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: all-artifacts/*
