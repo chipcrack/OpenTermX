@@ -16,25 +16,16 @@ jobs:
         include:
           - name: linux-x86_64
             os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
             arch: x86_64
             bin_asset: opentermx-linux-x86_64
             formats: deb,appimage
-          - name: macos-aarch64
-            os: macos-14
-            target: aarch64-apple-darwin
+          - name: macos-apple-silicon
+            os: macos-latest
             arch: aarch64
             bin_asset: opentermx-macos-aarch64
             formats: dmg
-          - name: macos-x86_64
-            os: macos-14
-            target: x86_64-apple-darwin
-            arch: x86_64
-            bin_asset: opentermx-macos-x86_64
-            formats: dmg
           - name: windows-x86_64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
             arch: x86_64
             bin_asset: opentermx-windows-x86_64.exe
             formats: nsis
@@ -60,8 +51,6 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -81,21 +70,23 @@ jobs:
             libxrandr-dev \
             libgtk-3-dev \
             libssl-dev \
+            libfuse2 \
             patchelf \
             file
 
       - name: Run unit tests
-        if: matrix.name != 'macos-x86_64'
         run: cargo test --locked
 
       - name: Build native release binary
-        run: cargo build --release --locked --bin opentermx --target ${{ matrix.target }}
+        run: cargo build --release --locked --bin opentermx
 
       - name: Install cargo-packager
-        uses: taiki-e/install-action@cargo-packager
+        run: cargo install cargo-packager --locked
 
       - name: Package installers and collect release assets
         shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           mkdir -p release-artifacts
           BIN_EXT=""
@@ -103,31 +94,30 @@ jobs:
             BIN_EXT=".exe"
           fi
 
-          # Copy standalone binary for in-place self-update
-          cp "target/${{ matrix.target }}/release/opentermx${BIN_EXT}" "release-artifacts/${{ matrix.bin_asset }}"
-
-          # Copy binary into target/release so cargo-packager finds it uniformly
-          mkdir -p target/release
-          cp "target/${{ matrix.target }}/release/opentermx${BIN_EXT}" "target/release/opentermx${BIN_EXT}"
+          # Standalone binary for in-place self-update
+          cp "target/release/opentermx${BIN_EXT}" "release-artifacts/${{ matrix.bin_asset }}"
 
           # Build platform installers with embedded icons
-          cargo packager --release --formats ${{ matrix.formats }} --target ${{ matrix.target }} || \
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cargo packager --release --formats deb
+            cargo packager --release --formats appimage
+          else
             cargo packager --release --formats ${{ matrix.formats }}
+          fi
 
           # Collect packaged installers
-          shopt -s nullglob
-          for f in target/packager/*.deb target/packager/*.AppImage target/packager/*.exe target/packager/*.msi; do
+          while IFS= read -r f; do
             cp "$f" release-artifacts/
-          done
-          for f in target/packager/*.dmg; do
+          done < <(find target/release -maxdepth 3 -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*setup*.exe" -o -name "*.msi" \))
+
+          while IFS= read -r f; do
             base=$(basename "$f")
-            # Ensure macOS DMG filenames distinguish architecture cleanly
-            if [[ "$base" != *"${{ matrix.arch }}"* ]]; then
+            if [[ "$base" != *"${{ matrix.arch }}"* && "$base" != *"arm64"* ]]; then
               cp "$f" "release-artifacts/OpenTermX_${APP_VERSION}_${{ matrix.arch }}.dmg"
             else
               cp "$f" "release-artifacts/$base"
             fi
-          done
+          done < <(find target/release -maxdepth 3 -type f -name "*.dmg")
           ls -lh release-artifacts/
 
       - name: Upload platform artifacts
