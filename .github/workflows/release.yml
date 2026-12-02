@@ -86,6 +86,8 @@ jobs:
       - name: Package installers and collect release assets
         shell: bash
         env:
+          CI: "true"
+          NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           mkdir -p release-artifacts

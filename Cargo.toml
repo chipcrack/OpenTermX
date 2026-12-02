@@ -53,7 +53,6 @@ identifier = "com.opentermx.desktop"
 publisher = "Angelo Lopez Torrico"
 copyright = "Copyright © 2026 Angelo Lopez Torrico"
 category = "DeveloperTool"
-out-dir = "./target/release"
 icons = [
   "src-tauri/icons/32x32.png",
   "src-tauri/icons/128x128.png",
@@ -62,13 +61,12 @@ icons = [
   "src-tauri/icons/icon.ico",
 ]
 
-[[package.metadata.packager.binaries]]
-path = "opentermx"
-main = true
+[package.metadata.packager.deb]
+package-name = "opentermx"
 
 [package.metadata.packager.nsis]
 installer-icon = "src-tauri/icons/icon.ico"
-install-mode = "perMachine"
+installer-mode = "perMachine"
 display-language-selector = true
 languages = ["Spanish", "English"]
 
