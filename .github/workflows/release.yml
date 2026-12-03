@@ -160,10 +160,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" all-artifacts/* --clobber
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" all-artifacts/* --repo "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "${GITHUB_REF_NAME}" all-artifacts/* \
+              --repo "${GITHUB_REPOSITORY}" \
               --title "OpenTermX ${GITHUB_REF_NAME}" \
               --generate-notes
           fi
