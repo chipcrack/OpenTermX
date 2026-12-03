@@ -1851,8 +1851,6 @@ dependencies = [
 [[package]]
 name = "iced_term"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1e287970417db55e0b395a966f061f10c7d3b03fd146d0b8806678d8c063103"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3155,7 +3153,7 @@ dependencies = [
 
 [[package]]
 name = "opentermx-native"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "chrono",

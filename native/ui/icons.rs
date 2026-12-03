@@ -40,6 +40,8 @@ pub enum IconKind {
     Eye,
     EyeOff,
     Server,
+    Copy,
+    Paste,
 }
 
 #[derive(Clone, Copy)]
@@ -434,6 +436,26 @@ impl<M> canvas::Program<M> for VectorIcon {
                 );
                 frame.fill(&Path::circle(p(7.5, 7.6), 1.0 * s), color);
                 frame.fill(&Path::circle(p(7.5, 16.4), 1.0 * s), color);
+            }
+            IconKind::Copy => {
+                frame.stroke(
+                    &Path::rounded_rectangle(p(9.0, 9.0), Size::new(11.0 * s, 11.0 * s), (2.0 * s).into()),
+                    stroke,
+                );
+                polyline(
+                    &mut frame,
+                    &[(6.5, 15.0), (5.0, 15.0), (5.0, 5.0), (15.0, 5.0), (15.0, 6.5)],
+                );
+            }
+            IconKind::Paste => {
+                frame.stroke(
+                    &Path::rounded_rectangle(p(5.5, 6.0), Size::new(13.0 * s, 14.5 * s), (2.0 * s).into()),
+                    stroke,
+                );
+                frame.stroke(
+                    &Path::rounded_rectangle(p(9.0, 3.5), Size::new(6.0 * s, 4.0 * s), (1.2 * s).into()),
+                    stroke,
+                );
             }
         }
 

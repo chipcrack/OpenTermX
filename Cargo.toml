@@ -1,6 +1,6 @@
 [package]
 name = "opentermx-native"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "OpenTermX — native Rust SSH and SFTP workspace"
 license = "MIT"
@@ -21,7 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 crossterm = "0.29"
 dirs = "6"
 iced = { version = "0.14", features = ["tokio", "advanced", "image", "canvas"] }
-iced_term = "=0.8.0"
+iced_term = { path = "vendor/iced_term" }
 open = "5"
 rfd = "0.15"
 rusqlite = { version = "0.31", features = ["bundled"] }
@@ -55,14 +55,17 @@ copyright = "Copyright © 2026 Angelo Lopez Torrico"
 category = "DeveloperTool"
 icons = [
   "src-tauri/icons/32x32.png",
+  "src-tauri/icons/64x64.png",
   "src-tauri/icons/128x128.png",
   "src-tauri/icons/128x128@2x.png",
+  "src-tauri/icons/icon.png",
   "src-tauri/icons/icon.icns",
   "src-tauri/icons/icon.ico",
 ]
 
 [package.metadata.packager.deb]
 package-name = "opentermx"
+desktop-template = "packaging/opentermx.desktop"
 
 [package.metadata.packager.nsis]
 installer-icon = "src-tauri/icons/icon.ico"

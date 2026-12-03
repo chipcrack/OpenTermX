@@ -15,10 +15,17 @@ use std::{
     time::Duration,
 };
 
-use iced::keyboard::{self, key::Named, Key};
-use iced::widget::{button, column, container, image, opaque, row, scrollable, stack, text, Space};
-use iced::{Alignment, Color, Element, Length, Subscription, Task, Theme};
-use iced_term::{Terminal, TerminalView};
+use iced::keyboard::{
+    self,
+    key::{Code, Named, Physical},
+    Key, Modifiers,
+};
+use iced::mouse::{self, ScrollDelta};
+use iced::widget::{
+    button, column, container, image, mouse_area, opaque, row, scrollable, stack, text, Space,
+};
+use iced::{Alignment, Color, Element, Length, Padding, Point, Size, Subscription, Task, Theme};
+use iced_term::{BackendCommand, Terminal, TerminalView};
 use opentermx_native::{
     connection, data_directory,
     host_keys::HostKeyStore,
@@ -44,6 +51,11 @@ pub fn run() -> iced::Result {
         .window(iced::window::Settings {
             min_size: Some(iced::Size::new(880.0, 520.0)),
             icon,
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "opentermx".into(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .run()
@@ -106,7 +118,12 @@ enum Background {
 pub enum Message {
     Tick,
     Terminal(iced_term::Event),
-    EscapePressed,
+    WindowEvent(iced::Event),
+    OpenTerminalMenu,
+    CloseContextMenu,
+    TerminalCopy,
+    TerminalPasteRequest,
+    TerminalPasteData(Option<String>),
     Theme,
     Sidebar,
     Sftp,
@@ -244,6 +261,10 @@ pub struct App {
     pub(crate) checking_updates: bool,
     pub(crate) updating: bool,
     pub(crate) update_progress: DownloadProgress,
+    cursor_position: Point,
+    window_size: Size,
+    modifiers: Modifiers,
+    context_menu: Option<Point>,
 }
 
 impl App {
@@ -302,6 +323,10 @@ impl App {
             checking_updates: false,
             updating: false,
             update_progress: DownloadProgress::default(),
+            cursor_position: Point::ORIGIN,
+            window_size: Size::new(1400.0, 880.0),
+            modifiers: Modifiers::empty(),
+            context_menu: None,
         };
         app.reload();
         let mut app = app;
@@ -314,17 +339,10 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions =
-            vec![iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick)];
-        if self.dialog.is_some() {
-            subscriptions.push(keyboard::listen().filter_map(|event| match event {
-                keyboard::Event::KeyPressed {
-                    key: Key::Named(Named::Escape),
-                    ..
-                } => Some(Message::EscapePressed),
-                _ => None,
-            }));
-        }
+        let mut subscriptions = vec![
+            iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick),
+            iced::event::listen_with(|event, _status, _window| Some(Message::WindowEvent(event))),
+        ];
         subscriptions.extend(
             self.tabs
                 .iter()
@@ -491,6 +509,35 @@ impl App {
         });
     }
 
+    fn apply_zoom(&mut self, delta: i32) {
+        let size = if delta == 0 {
+            13.0
+        } else {
+            (self.preferences.font_size.unwrap_or(13.0) + delta as f32).clamp(8.0, 32.0)
+        };
+        if self.preferences.font_size == Some(size) {
+            return;
+        }
+        self.preferences.font_size = Some(size);
+        for tab in &mut self.tabs {
+            tab.terminal.handle(iced_term::Command::ChangeFont(
+                iced_term::settings::FontSettings {
+                    size,
+                    ..Default::default()
+                },
+            ));
+        }
+        self.save_preferences();
+    }
+
+    fn focus_active_terminal(&self) -> Task<Message> {
+        if let Some(tab) = self.tabs.iter().find(|t| Some(t.id) == self.active) {
+            TerminalView::focus(tab.terminal.widget_id().clone())
+        } else {
+            Task::none()
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
@@ -635,10 +682,107 @@ impl App {
                     }
                 }
             }
-            Message::EscapePressed => {
-                if !self.working && !self.updating {
-                    self.dialog = None;
+            Message::WindowEvent(event) => match event {
+                iced::Event::Window(iced::window::Event::Resized(size)) => {
+                    self.window_size = size;
                 }
+                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    self.cursor_position = position;
+                }
+                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                    self.modifiers = m;
+                }
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                    if self.modifiers.command() && self.dialog.is_none() && self.active.is_some() {
+                        let y = match delta {
+                            ScrollDelta::Lines { y, .. } => y,
+                            ScrollDelta::Pixels { y, .. } => y,
+                        };
+                        if y > 0.0 {
+                            self.apply_zoom(1);
+                        } else if y < 0.0 {
+                            self.apply_zoom(-1);
+                        }
+                    }
+                }
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    physical_key,
+                    modifiers,
+                    ..
+                }) => {
+                    self.modifiers = modifiers;
+                    match &key {
+                        Key::Named(Named::Escape) => {
+                            if self.context_menu.is_some() {
+                                self.context_menu = None;
+                            } else if self.dialog.is_some() && !self.working && !self.updating {
+                                self.dialog = None;
+                            }
+                        }
+                        _ if modifiers.command()
+                            && self.dialog.is_none()
+                            && self.active.is_some() =>
+                        {
+                            let zoom_delta = match (&key, physical_key) {
+                                (Key::Character(c), _) if matches!(c.as_str(), "+" | "=") => {
+                                    Some(1)
+                                }
+                                (Key::Character(c), _) if c.as_str() == "-" => Some(-1),
+                                (Key::Character(c), _) if c.as_str() == "0" => Some(0),
+                                (_, Physical::Code(Code::NumpadAdd | Code::Equal)) => Some(1),
+                                (_, Physical::Code(Code::NumpadSubtract | Code::Minus)) => {
+                                    Some(-1)
+                                }
+                                (_, Physical::Code(Code::Numpad0 | Code::Digit0)) => Some(0),
+                                _ => None,
+                            };
+                            if let Some(delta) = zoom_delta {
+                                self.apply_zoom(delta);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            },
+            Message::OpenTerminalMenu => {
+                if self.dialog.is_none() && self.active.is_some() {
+                    self.context_menu = Some(self.cursor_position);
+                }
+            }
+            Message::CloseContextMenu => {
+                self.context_menu = None;
+            }
+            Message::TerminalCopy => {
+                self.context_menu = None;
+                if let Some(tab) = self.tabs.iter().find(|t| Some(t.id) == self.active) {
+                    let selected = tab.terminal.selected_text();
+                    if !selected.is_empty() {
+                        return Task::batch([
+                            iced::clipboard::write(selected),
+                            self.focus_active_terminal(),
+                        ]);
+                    }
+                }
+                return self.focus_active_terminal();
+            }
+            Message::TerminalPasteRequest => {
+                self.context_menu = None;
+                return iced::clipboard::read().map(Message::TerminalPasteData);
+            }
+            Message::TerminalPasteData(data) => {
+                if let Some(text) = data {
+                    if !text.is_empty() {
+                        if let Some(tab) = self.tabs.iter_mut().find(|t| Some(t.id) == self.active)
+                        {
+                            tab.terminal.handle(iced_term::Command::ProxyToBackend(
+                                BackendCommand::Write(text.into_bytes()),
+                            ));
+                        }
+                    }
+                }
+                return self.focus_active_terminal();
             }
             Message::Theme => {
                 self.preferences.dark = !self.preferences.dark;
@@ -696,6 +840,7 @@ impl App {
                 }
             }
             Message::Reconnect => {
+                self.context_menu = None;
                 if let Some(id) = self.active_session().map(str::to_owned) {
                     let previous = self.active;
                     self.tabs.retain(|t| Some(t.id) != previous);
@@ -703,21 +848,9 @@ impl App {
                 }
             }
             Message::Zoom(delta) => {
-                let size = if delta == 0 {
-                    13.0
-                } else {
-                    (self.preferences.font_size.unwrap_or(13.0) + delta as f32).clamp(8.0, 32.0)
-                };
-                self.preferences.font_size = Some(size);
-                for tab in &mut self.tabs {
-                    tab.terminal.handle(iced_term::Command::ChangeFont(
-                        iced_term::settings::FontSettings {
-                            size,
-                            ..Default::default()
-                        },
-                    ));
-                }
-                self.save_preferences();
+                self.context_menu = None;
+                self.apply_zoom(delta);
+                return self.focus_active_terminal();
             }
             Message::NewSession => {
                 let mut form = Form::new(FormKind::Session);
@@ -1504,9 +1637,133 @@ impl App {
                 ..Default::default()
             });
             stack![base, opaque(overlay)].into()
+        } else if let Some(pos) = self.context_menu {
+            stack![base, self.terminal_context_menu(pos)].into()
         } else {
             base
         }
+    }
+
+    fn terminal_context_menu(&self, pos: Point) -> Element<'_, Message> {
+        let menu_w = 232.0_f32;
+        let menu_h = 248.0_f32;
+        let x = pos
+            .x
+            .min((self.window_size.width - menu_w - 12.0).max(8.0))
+            .max(8.0);
+        let y = pos
+            .y
+            .min((self.window_size.height - menu_h - 12.0).max(8.0))
+            .max(8.0);
+
+        let has_selection = self
+            .tabs
+            .iter()
+            .find(|t| Some(t.id) == self.active)
+            .map(|t| !t.terminal.selected_text().is_empty())
+            .unwrap_or(false);
+
+        let (copy_key, paste_key, zoom_in_key, zoom_out_key, zoom_reset_key) =
+            if cfg!(target_os = "macos") {
+                ("⌘C", "⌘V", "⌘+", "⌘-", "⌘0")
+            } else {
+                ("Ctrl+Shift+C", "Ctrl+Shift+V", "Ctrl++", "Ctrl+-", "Ctrl+0")
+            };
+
+        let menu_item = |kind: IconKind,
+                         label: &'static str,
+                         shortcut: &'static str,
+                         msg: Option<Message>|
+         -> Element<'_, Message> {
+            button(
+                row![
+                    icon(
+                        kind,
+                        13.0,
+                        if msg.is_some() {
+                            IconColor::Soft
+                        } else {
+                            IconColor::Dim
+                        }
+                    ),
+                    text(label)
+                        .size(12)
+                        .font(font_medium())
+                        .width(Length::Fill),
+                    text(shortcut)
+                        .size(10)
+                        .font(font_mono())
+                        .style(theme::dim_text),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press_maybe(msg)
+            .padding([7, 10])
+            .width(Length::Fill)
+            .style(theme::ghost_button)
+            .into()
+        };
+
+        let menu_card = opaque(
+            container(
+                column![
+                    menu_item(
+                        IconKind::Copy,
+                        "Copiar",
+                        copy_key,
+                        has_selection.then_some(Message::TerminalCopy),
+                    ),
+                    menu_item(
+                        IconKind::Paste,
+                        "Pegar",
+                        paste_key,
+                        Some(Message::TerminalPasteRequest),
+                    ),
+                    theme::hairline_h(),
+                    menu_item(IconKind::Plus, "Acercar", zoom_in_key, Some(Message::Zoom(1))),
+                    menu_item(
+                        IconKind::Minus,
+                        "Alejar",
+                        zoom_out_key,
+                        Some(Message::Zoom(-1)),
+                    ),
+                    menu_item(
+                        IconKind::Refresh,
+                        "Tamaño normal",
+                        zoom_reset_key,
+                        Some(Message::Zoom(0)),
+                    ),
+                    theme::hairline_h(),
+                    menu_item(
+                        IconKind::Plug,
+                        "Reconectar sesión",
+                        "",
+                        Some(Message::Reconnect),
+                    ),
+                ]
+                .spacing(2),
+            )
+            .padding(6)
+            .width(menu_w)
+            .style(theme::dialog_surface),
+        );
+
+        let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::CloseContextMenu)
+            .on_right_press(Message::CloseContextMenu);
+
+        let positioned_menu = container(menu_card)
+            .padding(Padding {
+                top: y,
+                left: x,
+                right: 0.0,
+                bottom: 0.0,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        stack![backdrop, positioned_menu].into()
     }
 }
 

@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, image, row, scrollable, text, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, Space};
 use iced::{Alignment, Element, Length};
 use iced_term::TerminalView;
 
@@ -91,10 +91,42 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding(2)
         .style(theme::segmented_shell);
 
+        let has_selection = !tab.terminal.selected_text().is_empty();
+
         let toolbar = container(
             row![
                 left_info,
                 Space::new().width(Length::Fill),
+                button(
+                    row![
+                        icon(
+                            IconKind::Copy,
+                            13.0,
+                            if has_selection {
+                                IconColor::Soft
+                            } else {
+                                IconColor::Dim
+                            }
+                        ),
+                        text("Copiar").size(11).font(font_medium()),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                )
+                .on_press_maybe(has_selection.then_some(Message::TerminalCopy))
+                .padding([5, 9])
+                .style(theme::secondary_button),
+                button(
+                    row![
+                        icon(IconKind::Paste, 13.0, IconColor::Soft),
+                        text("Pegar").size(11).font(font_medium()),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::TerminalPasteRequest)
+                .padding([5, 9])
+                .style(theme::secondary_button),
                 button(
                     row![
                         icon(
@@ -130,11 +162,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         body = body.push(toolbar).push(theme::hairline_h());
 
         body = body.push(
-            container(TerminalView::show(&tab.terminal).map(Message::Terminal))
-                .padding([6, 8])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::terminal_surface),
+            mouse_area(
+                container(TerminalView::show(&tab.terminal).map(Message::Terminal))
+                    .padding([6, 8])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::terminal_surface),
+            )
+            .on_right_press(Message::OpenTerminalMenu),
         );
 
         if let Some(s) = session {
