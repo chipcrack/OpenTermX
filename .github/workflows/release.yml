@@ -109,6 +109,26 @@ jobs:
               -o "$HOME/.cache/.cargo-packager/AppImage/AppRun-x86_64"
             chmod 0755 "$HOME/.cache/.cargo-packager/AppImage/AppRun-x86_64"
             cargo packager --release --formats appimage
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            cargo packager --release --formats app
+            # Ad-hoc sign the full .app bundle so Apple Silicon does not report it as corrupted
+            xattr -cr "target/release/OpenTermX.app" || true
+            codesign --force --deep --sign - "target/release/OpenTermX.app"
+            codesign --verify --deep --strict "target/release/OpenTermX.app"
+            brew install create-dmg
+            create-dmg \
+              --volname "OpenTermX" \
+              --volicon "src-tauri/icons/icon.icns" \
+              --background "packaging/dmg-background.png" \
+              --window-size 660 400 \
+              --icon-size 96 \
+              --icon "OpenTermX.app" 180 215 \
+              --hide-extension "OpenTermX.app" \
+              --app-drop-link 480 215 \
+              --no-internet-enable \
+              --skip-jenkins \
+              "release-artifacts/OpenTermX_${APP_VERSION}_${{ matrix.arch }}.dmg" \
+              "target/release/OpenTermX.app"
           else
             cargo packager --release --formats ${{ matrix.formats }}
           fi
