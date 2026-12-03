@@ -67,6 +67,7 @@ pub(crate) struct Preferences {
     pub dark: bool,
     pub font_size: Option<f32>,
     pub sidebar_hidden: bool,
+    pub terminal_theme: Option<String>,
 }
 
 struct Backend {
@@ -124,6 +125,7 @@ pub enum Message {
     TerminalCopy,
     TerminalPasteRequest,
     TerminalPasteData(Option<String>),
+    TerminalTheme(theme::TerminalTheme),
     Theme,
     Sidebar,
     Sftp,
@@ -423,6 +425,18 @@ impl App {
             .map(|t| t.session_id.as_str())
     }
 
+    pub(crate) fn active_terminal_theme(&self) -> theme::TerminalTheme {
+        self.preferences
+            .terminal_theme
+            .as_deref()
+            .and_then(theme::TerminalTheme::from_id)
+            .unwrap_or(if self.preferences.dark {
+                theme::TerminalTheme::TokyoNight
+            } else {
+                theme::TerminalTheme::Daylight
+            })
+    }
+
     fn open_tab(&mut self, session_id: String) -> Task<Message> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             return Task::none();
@@ -435,14 +449,14 @@ impl App {
             }
         };
         self.next_tab += 1;
+        let term_theme = self.active_terminal_theme();
         let settings = iced_term::settings::Settings {
             font: iced_term::settings::FontSettings {
                 size: self.preferences.font_size.unwrap_or(13.0),
+                scale_factor: 1.4,
                 ..Default::default()
             },
-            theme: iced_term::settings::ThemeSettings::new(Box::new(theme::terminal_palette(
-                self.preferences.dark,
-            ))),
+            theme: iced_term::settings::ThemeSettings::new(Box::new(term_theme.palette())),
             backend: iced_term::settings::BackendSettings {
                 program: executable.to_string_lossy().into_owned(),
                 args: vec!["--ssh-worker".into(), session_id.clone()],
@@ -523,6 +537,7 @@ impl App {
             tab.terminal.handle(iced_term::Command::ChangeFont(
                 iced_term::settings::FontSettings {
                     size,
+                    scale_factor: 1.4,
                     ..Default::default()
                 },
             ));
@@ -784,9 +799,19 @@ impl App {
                 }
                 return self.focus_active_terminal();
             }
+            Message::TerminalTheme(selected_theme) => {
+                self.preferences.terminal_theme = Some(selected_theme.id().to_string());
+                let palette = selected_theme.palette();
+                for tab in &mut self.tabs {
+                    tab.terminal
+                        .handle(iced_term::Command::ChangeTheme(Box::new(palette.clone())));
+                }
+                self.save_preferences();
+                return self.focus_active_terminal();
+            }
             Message::Theme => {
                 self.preferences.dark = !self.preferences.dark;
-                let palette = theme::terminal_palette(self.preferences.dark);
+                let palette = self.active_terminal_theme().palette();
                 for tab in &mut self.tabs {
                     tab.terminal
                         .handle(iced_term::Command::ChangeTheme(Box::new(palette.clone())));

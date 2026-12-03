@@ -112,7 +112,6 @@ pub struct UiTokens {
     pub danger: Color,
     pub danger_soft: Color,
     pub shadow: Color,
-    pub terminal_bg: Color,
 }
 
 pub fn tokens(theme: &Theme) -> UiTokens {
@@ -137,7 +136,6 @@ pub fn tokens(theme: &Theme) -> UiTokens {
             danger: rgb(0xf8, 0x71, 0x71),
             danger_soft: rgba(0xf8, 0x71, 0x71, 0.14),
             shadow: rgba(0x00, 0x00, 0x00, 0.45),
-            terminal_bg: rgb(0x07, 0x0c, 0x17),
         }
     } else {
         UiTokens {
@@ -160,53 +158,203 @@ pub fn tokens(theme: &Theme) -> UiTokens {
             danger: rgb(0xdc, 0x26, 0x26),
             danger_soft: rgba(0xdc, 0x26, 0x26, 0.10),
             shadow: rgba(0x0f, 0x17, 0x2a, 0.08),
-            terminal_bg: rgb(0xf6, 0xf9, 0xff),
         }
     }
 }
 
-pub fn terminal_palette(dark: bool) -> iced_term::ColorPalette {
-    let mut palette = iced_term::ColorPalette::default();
-    if dark {
-        palette.background = "#070c17".into();
-        palette.foreground = "#e6edf8".into();
-        palette.black = "#151c2c".into();
-        palette.red = "#f87171".into();
-        palette.green = "#4ade80".into();
-        palette.yellow = "#fbbf24".into();
-        palette.blue = "#60a5fa".into();
-        palette.magenta = "#c084fc".into();
-        palette.cyan = "#22d3ee".into();
-        palette.white = "#cbd5e1".into();
-        palette.bright_black = "#475569".into();
-        palette.bright_red = "#fca5a5".into();
-        palette.bright_green = "#86efac".into();
-        palette.bright_yellow = "#fde68a".into();
-        palette.bright_blue = "#93c5fd".into();
-        palette.bright_magenta = "#d8b4fe".into();
-        palette.bright_cyan = "#67e8f9".into();
-        palette.bright_white = "#f8fafc".into();
-    } else {
-        palette.background = "#f6f9ff".into();
-        palette.foreground = "#0f172a".into();
-        palette.black = "#1e293b".into();
-        palette.red = "#dc2626".into();
-        palette.green = "#15803d".into();
-        palette.yellow = "#b45309".into();
-        palette.blue = "#2563eb".into();
-        palette.magenta = "#7c3aed".into();
-        palette.cyan = "#0e7490".into();
-        palette.white = "#475569".into();
-        palette.bright_black = "#64748b".into();
-        palette.bright_red = "#ef4444".into();
-        palette.bright_green = "#16a34a".into();
-        palette.bright_yellow = "#d97706".into();
-        palette.bright_blue = "#3b82f6".into();
-        palette.bright_magenta = "#8b5cf6".into();
-        palette.bright_cyan = "#0891b2".into();
-        palette.bright_white = "#0f172a".into();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalTheme {
+    TokyoNight,
+    Catppuccin,
+    Dracula,
+    CyberOcean,
+    Emerald,
+    Daylight,
+}
+
+impl TerminalTheme {
+    pub const ALL: [Self; 6] = [
+        Self::TokyoNight,
+        Self::Catppuccin,
+        Self::Dracula,
+        Self::CyberOcean,
+        Self::Emerald,
+        Self::Daylight,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::TokyoNight => "tokyo-night",
+            Self::Catppuccin => "catppuccin",
+            Self::Dracula => "dracula",
+            Self::CyberOcean => "cyber-ocean",
+            Self::Emerald => "emerald",
+            Self::Daylight => "daylight",
+        }
     }
-    palette
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "tokyo-night" => Some(Self::TokyoNight),
+            "catppuccin" => Some(Self::Catppuccin),
+            "dracula" => Some(Self::Dracula),
+            "cyber-ocean" => Some(Self::CyberOcean),
+            "emerald" => Some(Self::Emerald),
+            "daylight" => Some(Self::Daylight),
+            _ => None,
+        }
+    }
+
+    pub fn background_color(self) -> Color {
+        match self {
+            Self::TokyoNight => rgb(0x1a, 0x1b, 0x26),
+            Self::Catppuccin => rgb(0x1e, 0x1e, 0x2e),
+            Self::Dracula => rgb(0x28, 0x2a, 0x36),
+            Self::CyberOcean => rgb(0x0b, 0x14, 0x26),
+            Self::Emerald => rgb(0x0d, 0x19, 0x17),
+            Self::Daylight => rgb(0xf8, 0xfa, 0xfc),
+        }
+    }
+
+    pub fn palette(self) -> iced_term::ColorPalette {
+        let mut p = iced_term::ColorPalette::default();
+        match self {
+            Self::TokyoNight => {
+                p.background = "#1a1b26".into();
+                p.foreground = "#c0caf5".into();
+                p.black = "#15161e".into();
+                p.red = "#f7768e".into();
+                p.green = "#9ece6a".into();
+                p.yellow = "#e0af68".into();
+                p.blue = "#7aa2f7".into();
+                p.magenta = "#bb9af7".into();
+                p.cyan = "#7dcfff".into();
+                p.white = "#a9b1d6".into();
+                p.bright_black = "#565f89".into();
+                p.bright_red = "#ff899d".into();
+                p.bright_green = "#b9f27c".into();
+                p.bright_yellow = "#ff9e64".into();
+                p.bright_blue = "#7aa2f7".into();
+                p.bright_magenta = "#c099ff".into();
+                p.bright_cyan = "#7dcfff".into();
+                p.bright_white = "#e0e7ff".into();
+            }
+            Self::Catppuccin => {
+                p.background = "#1e1e2e".into();
+                p.foreground = "#cdd6f4".into();
+                p.black = "#45475a".into();
+                p.red = "#f38ba8".into();
+                p.green = "#a6e3a1".into();
+                p.yellow = "#f9e2af".into();
+                p.blue = "#89b4fa".into();
+                p.magenta = "#f5c2e7".into();
+                p.cyan = "#94e2d5".into();
+                p.white = "#bac2de".into();
+                p.bright_black = "#6c7086".into();
+                p.bright_red = "#f38ba8".into();
+                p.bright_green = "#a6e3a1".into();
+                p.bright_yellow = "#fab387".into();
+                p.bright_blue = "#89b4fa".into();
+                p.bright_magenta = "#cba6f7".into();
+                p.bright_cyan = "#89dceb".into();
+                p.bright_white = "#f5e0dc".into();
+            }
+            Self::Dracula => {
+                p.background = "#282a36".into();
+                p.foreground = "#f8f8f2".into();
+                p.black = "#21222c".into();
+                p.red = "#ff5555".into();
+                p.green = "#50fa7b".into();
+                p.yellow = "#f1fa8c".into();
+                p.blue = "#bd93f9".into();
+                p.magenta = "#ff79c6".into();
+                p.cyan = "#8be9fd".into();
+                p.white = "#f8f8f2".into();
+                p.bright_black = "#6272a4".into();
+                p.bright_red = "#ff6e6e".into();
+                p.bright_green = "#69ff94".into();
+                p.bright_yellow = "#ffffa5".into();
+                p.bright_blue = "#d6acff".into();
+                p.bright_magenta = "#ff92df".into();
+                p.bright_cyan = "#a4ffff".into();
+                p.bright_white = "#ffffff".into();
+            }
+            Self::CyberOcean => {
+                p.background = "#0b1426".into();
+                p.foreground = "#e2f1ff".into();
+                p.black = "#17253d".into();
+                p.red = "#fb7185".into();
+                p.green = "#34d399".into();
+                p.yellow = "#fbbf24".into();
+                p.blue = "#38bdf8".into();
+                p.magenta = "#c084fc".into();
+                p.cyan = "#22d3ee".into();
+                p.white = "#cbd5e1".into();
+                p.bright_black = "#64748b".into();
+                p.bright_red = "#fda4af".into();
+                p.bright_green = "#6ee7b7".into();
+                p.bright_yellow = "#fde047".into();
+                p.bright_blue = "#7dd3fc".into();
+                p.bright_magenta = "#e879f9".into();
+                p.bright_cyan = "#67e8f9".into();
+                p.bright_white = "#f8fafc".into();
+            }
+            Self::Emerald => {
+                p.background = "#0d1917".into();
+                p.foreground = "#d1fae5".into();
+                p.black = "#142925".into();
+                p.red = "#fb7185".into();
+                p.green = "#34d399".into();
+                p.yellow = "#fcd34d".into();
+                p.blue = "#38bdf8".into();
+                p.magenta = "#c084fc".into();
+                p.cyan = "#2dd4bf".into();
+                p.white = "#a7f3d0".into();
+                p.bright_black = "#52796f".into();
+                p.bright_red = "#fda4af".into();
+                p.bright_green = "#6ee7b7".into();
+                p.bright_yellow = "#fde68a".into();
+                p.bright_blue = "#7dd3fc".into();
+                p.bright_magenta = "#d8b4fe".into();
+                p.bright_cyan = "#5eead4".into();
+                p.bright_white = "#ecfdf5".into();
+            }
+            Self::Daylight => {
+                p.background = "#f8fafc".into();
+                p.foreground = "#0f172a".into();
+                p.black = "#1e293b".into();
+                p.red = "#e11d48".into();
+                p.green = "#059669".into();
+                p.yellow = "#d97706".into();
+                p.blue = "#2563eb".into();
+                p.magenta = "#9333ea".into();
+                p.cyan = "#0891b2".into();
+                p.white = "#475569".into();
+                p.bright_black = "#64748b".into();
+                p.bright_red = "#f43f5e".into();
+                p.bright_green = "#10b981".into();
+                p.bright_yellow = "#f59e0b".into();
+                p.bright_blue = "#3b82f6".into();
+                p.bright_magenta = "#a855f7".into();
+                p.bright_cyan = "#06b6d4".into();
+                p.bright_white = "#0f172a".into();
+            }
+        }
+        p
+    }
+}
+
+impl std::fmt::Display for TerminalTheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TokyoNight => "Tokyo Night",
+            Self::Catppuccin => "Catppuccin",
+            Self::Dracula => "Dracula",
+            Self::CyberOcean => "Cyber Ocean",
+            Self::Emerald => "Emerald",
+            Self::Daylight => "Daylight",
+        })
+    }
 }
 
 pub fn parse_hex_color(value: &str) -> Option<Color> {
@@ -421,10 +569,9 @@ pub fn status_bar(theme: &Theme) -> container::Style {
     }
 }
 
-pub fn terminal_surface(theme: &Theme) -> container::Style {
-    let c = tokens(theme);
-    container::Style {
-        background: Some(c.terminal_bg.into()),
+pub fn terminal_surface_for(term_theme: TerminalTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(term_theme.background_color().into()),
         ..Default::default()
     }
 }

@@ -1,4 +1,6 @@
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, Space};
+use iced::widget::{
+    button, column, container, image, mouse_area, pick_list, row, scrollable, text, Space,
+};
 use iced::{Alignment, Element, Length};
 use iced_term::TerminalView;
 
@@ -150,6 +152,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 } else {
                     theme::secondary_button
                 }),
+                pick_list(
+                    theme::TerminalTheme::ALL,
+                    Some(app.active_terminal_theme()),
+                    Message::TerminalTheme,
+                )
+                .text_size(11)
+                .padding([5, 9])
+                .width(Length::Fixed(116.0))
+                .style(theme::pick_list_style)
+                .menu_style(theme::menu_style),
                 zoom_control,
             ]
             .spacing(6)
@@ -159,15 +171,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .style(theme::workspace_toolbar);
 
-        body = body.push(toolbar).push(theme::hairline_h());
+        let accent = session
+            .map(theme::session_accent)
+            .unwrap_or_else(|| theme::rgb(0x3b, 0x82, 0xf6));
+        let accent_strip = container(Space::new())
+            .width(Length::Fill)
+            .height(2)
+            .style(theme::accent_bar(accent));
+
+        body = body.push(toolbar).push(accent_strip);
 
         body = body.push(
             mouse_area(
                 container(TerminalView::show(&tab.terminal).map(Message::Terminal))
-                    .padding([6, 8])
+                    .padding([10, 12])
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .style(theme::terminal_surface),
+                    .style(theme::terminal_surface_for(app.active_terminal_theme())),
             )
             .on_right_press(Message::OpenTerminalMenu),
         );

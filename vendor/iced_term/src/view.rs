@@ -327,7 +327,9 @@ impl<'a> TerminalView<'a> {
             },
             iced::keyboard::Event::KeyPressed {
                 key,
+                modified_key,
                 physical_key,
+                location,
                 modifiers,
                 text,
                 ..
@@ -336,6 +338,9 @@ impl<'a> TerminalView<'a> {
                 if modifiers.command() {
                     let is_zoom_char = matches!(
                         key,
+                        Key::Character(k) if matches!(k.as_str(), "+" | "=" | "-" | "0")
+                    ) || matches!(
+                        modified_key,
                         Key::Character(k) if matches!(k.as_str(), "+" | "=" | "-" | "0")
                     );
                     let is_zoom_physical = matches!(
@@ -353,6 +358,27 @@ impl<'a> TerminalView<'a> {
                         return None;
                     }
                 }
+
+                // Handle Numpad keys properly with NumLock on/off:
+                // On Linux (X11/Wayland), `key` can remain `Named::ArrowUp` even when NumLock
+                // is active while `modified_key` / `text` carry the numeric character (e.g. "8").
+                if *location == iced_core::keyboard::Location::Numpad
+                    && !modifiers.control()
+                    && !modifiers.alt()
+                    && !modifiers.logo()
+                {
+                    if let Some(t) = text {
+                        if !t.is_empty() && !t.chars().all(|c| c.is_control()) {
+                            return Some(Command::Write(t.as_bytes().to_vec()));
+                        }
+                    }
+                    if let Key::Character(c) = modified_key {
+                        if !c.is_empty() {
+                            return Some(Command::Write(c.as_bytes().to_vec()));
+                        }
+                    }
+                }
+
                 match &key {
                 // Use the physical character key for bindings even when text is None (e.g., Ctrl/Cmd combos)
                 Key::Character(k) => {
@@ -527,12 +553,20 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 {
                     fg.a *= 0.7;
                 }
-                if indexed.cell.flags.contains(cell::Flags::INVERSE)
-                    || content
-                        .selectable_range
-                        .is_some_and(|r| r.contains(indexed.point))
-                {
+                let is_selected = content
+                    .selectable_range
+                    .is_some_and(|r| r.contains(indexed.point));
+                if indexed.cell.flags.contains(cell::Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                if is_selected {
+                    // Modern tinted selection highlight instead of harsh retro inversion
+                    let is_dark_bg = default_bg.r < 0.25;
+                    bg = if is_dark_bg {
+                        Color::from_rgb8(0x1e, 0x3a, 0x5f)
+                    } else {
+                        Color::from_rgb8(0xbf, 0xdb, 0xfe)
+                    };
                 }
 
                 // Batch draw backgrounds: skip default background (container already paints it)
@@ -588,24 +622,43 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     );
                 }
 
-                // Handle cursor rendering
+                // Handle cursor rendering (modern glowing vertical I-beam bar)
                 if content.grid.cursor.point == indexed.point
                     && content.terminal_mode.contains(TermMode::SHOW_CURSOR)
                 {
-                    let cursor_color =
-                        self.term.theme.get_color(content.cursor.fg);
-                    let cursor_rect =
-                        Path::rectangle(Point::new(x, y), cell_size);
-                    frame.fill(&cursor_rect, cursor_color);
+                    let beam_color = self
+                        .term
+                        .theme
+                        .get_color(ansi::Color::Named(NamedColor::BrightCyan));
+                    let beam_width = (font_size * 0.18).clamp(2.2, 3.2);
+                    let inset_y = (cell_size.height * 0.06).min(1.5);
+                    let beam_height = (cell_size.height - inset_y * 2.0).max(2.0);
+                    if state.is_focused() {
+                        let glow = Path::rounded_rectangle(
+                            Point::new((x - 1.5).max(layout_offset_x), y + inset_y),
+                            Size::new(beam_width + 3.0, beam_height),
+                            2.0.into(),
+                        );
+                        frame.fill(&glow, Color { a: 0.24, ..beam_color });
+                        let cursor_beam = Path::rounded_rectangle(
+                            Point::new(x, y + inset_y),
+                            Size::new(beam_width, beam_height),
+                            1.2.into(),
+                        );
+                        frame.fill(&cursor_beam, beam_color);
+                    } else {
+                        let muted = Color { a: 0.40, ..beam_color };
+                        let cursor_beam = Path::rounded_rectangle(
+                            Point::new(x, y + inset_y),
+                            Size::new(beam_width, beam_height),
+                            1.2.into(),
+                        );
+                        frame.fill(&cursor_beam, muted);
+                    }
                 }
 
                 // Draw text
                 if indexed.c != ' ' && indexed.c != '\t' {
-                    if content.grid.cursor.point == indexed.point
-                        && content.terminal_mode.contains(TermMode::APP_CURSOR)
-                    {
-                        fg = bg;
-                    }
                     // Resolve font style (bold/italic) from cell flags
                     let mut font = self.term.font.font_type;
                     if indexed

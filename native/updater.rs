@@ -559,7 +559,7 @@ fn apply_verified_update(downloaded: &Path, info: &UpdateInfo) -> Result<Install
                 };
                 Ok(InstallOutcome::InstallerLaunched {
                     path: downloaded.to_path_buf(),
-                    close_app: false,
+                    close_app: true,
                     message: hint,
                 })
             }
