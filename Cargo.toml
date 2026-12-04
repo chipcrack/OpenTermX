@@ -5,9 +5,6 @@ edition = "2021"
 description = "OpenTermX — native Rust SSH and SFTP workspace"
 license = "MIT"
 
-[workspace]
-exclude = ["src-tauri"]
-
 [lib]
 path = "native/lib.rs"
 
@@ -54,13 +51,13 @@ publisher = "Angelo Lopez Torrico"
 copyright = "Copyright © 2026 Angelo Lopez Torrico"
 category = "DeveloperTool"
 icons = [
-  "src-tauri/icons/32x32.png",
-  "src-tauri/icons/64x64.png",
-  "src-tauri/icons/128x128.png",
-  "src-tauri/icons/128x128@2x.png",
-  "src-tauri/icons/icon.png",
-  "src-tauri/icons/icon.icns",
-  "src-tauri/icons/icon.ico",
+  "assets/icons/32x32.png",
+  "assets/icons/64x64.png",
+  "assets/icons/128x128.png",
+  "assets/icons/128x128@2x.png",
+  "assets/icons/icon.png",
+  "assets/icons/icon.icns",
+  "assets/icons/icon.ico",
 ]
 
 [package.metadata.packager.deb]
@@ -74,7 +71,7 @@ app-position = { x = 180, y = 215 }
 application-folder-position = { x = 480, y = 215 }
 
 [package.metadata.packager.nsis]
-installer-icon = "src-tauri/icons/icon.ico"
+installer-icon = "assets/icons/icon.ico"
 installer-mode = "perMachine"
 display-language-selector = true
 languages = ["Spanish", "English"]

@@ -1,4 +1,3 @@
-#[path = "../src-tauri/src/models/mod.rs"]
 pub mod models;
 pub mod storage;
 pub mod host_keys;

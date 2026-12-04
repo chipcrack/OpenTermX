@@ -118,7 +118,7 @@ jobs:
             brew install create-dmg
             create-dmg \
               --volname "OpenTermX" \
-              --volicon "src-tauri/icons/icon.icns" \
+              --volicon "assets/icons/icon.icns" \
               --background "packaging/dmg-background.png" \
               --window-size 660 400 \
               --icon-size 96 \

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use self::icons::{icon, IconColor, IconKind};
 use self::theme::{font_medium, font_mono, font_mono_semibold, font_semibold};
 
-const APP_ICON_BYTES: &[u8] = include_bytes!("../../src/assets/app-icon.png");
+const APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app-icon.png");
 
 pub fn run() -> iced::Result {
     let icon = iced::window::icon::from_file_data(APP_ICON_BYTES, None).ok();
