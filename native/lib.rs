@@ -4,6 +4,7 @@ pub mod host_keys;
 pub mod connection;
 pub mod sftp;
 pub mod updater;
+pub mod vault;
 
 pub fn data_directory() -> Result<std::path::PathBuf, String> {
     // Same dirs::data_dir + bundle identifier used by Tauri 2.

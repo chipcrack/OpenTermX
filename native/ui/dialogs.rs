@@ -4,12 +4,16 @@ use opentermx_native::updater;
 
 use super::icons::{icon, IconColor, IconKind};
 use super::theme::{self, font_medium, font_mono, font_mono_semibold, font_semibold};
-use super::{App, Dialog, Form, FormKind, Message};
+use super::{App, Dialog, Form, FormKind, Message, PrivacyAction};
 
 pub fn dialog_width(dialog: &Dialog) -> f32 {
     match dialog {
         Dialog::Remote { .. } => 430.0,
-        Dialog::Credentials => 580.0,
+        Dialog::Credentials => 640.0,
+        Dialog::PrivacyConfig { .. } => 470.0,
+        Dialog::PrivacyPrompt { .. } => 430.0,
+        Dialog::ExportVault { .. } => 490.0,
+        Dialog::ImportVault { .. } => 460.0,
         Dialog::Update => 540.0,
         Dialog::Form(f) => match f.kind {
             FormKind::Session => 600.0,
@@ -21,9 +25,36 @@ pub fn dialog_width(dialog: &Dialog) -> f32 {
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
     let (kicker, title, subtitle) = match dialog {
         Dialog::Credentials => (
-            "CREDENCIALES",
+            "CREDENCIALES Y BÓVEDA",
             "Accesos guardados",
-            "Administra identidades reutilizables e importa o exporta tu espacio de trabajo.",
+            "Administra identidades reutilizables, privacidad y respaldos cifrados.",
+        ),
+        Dialog::PrivacyConfig { .. } => (
+            "PRIVACIDAD",
+            "Clave de privacidad",
+            "Se solicitará únicamente al revelar contraseñas o exportar respaldos.",
+        ),
+        Dialog::PrivacyPrompt { action, .. } => (
+            "VERIFICACIÓN",
+            "Introduce tu clave de privacidad",
+            match action {
+                PrivacyAction::RevealCredential(_) | PrivacyAction::RevealFormPassword(_) => {
+                    "Confirma tu clave para mostrar la contraseña en pantalla."
+                }
+                PrivacyAction::OpenExport => {
+                    "Confirma tu clave para exportar sesiones y credenciales."
+                }
+            },
+        ),
+        Dialog::ExportVault { .. } => (
+            "EXPORTAR ESPACIO DE TRABAJO",
+            "Crear respaldo",
+            "Elige entre un respaldo cifrado (.otxvault) o JSON clásico.",
+        ),
+        Dialog::ImportVault { .. } => (
+            "IMPORTAR RESPALDO CIFRADO",
+            "Desbloquear archivo .otxvault",
+            "Introduce la contraseña con la que se protegió este respaldo.",
         ),
         Dialog::Remote { rename, .. } => (
             "SFTP",
@@ -86,6 +117,25 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
 
     let (body, footer) = match dialog {
         Dialog::Credentials => credentials_dialog(app),
+        Dialog::PrivacyConfig {
+            current,
+            new_pin,
+            confirm_pin,
+            error,
+        } => privacy_config_dialog(app, current, new_pin, confirm_pin, error),
+        Dialog::PrivacyPrompt { input, error, .. } => privacy_prompt_dialog(app, input, error),
+        Dialog::ExportVault {
+            encrypted,
+            password,
+            confirm,
+            error,
+        } => export_vault_dialog(app, *encrypted, password, confirm, error),
+        Dialog::ImportVault {
+            path,
+            password,
+            error,
+            ..
+        } => import_vault_dialog(app, path, password, error),
         Dialog::Remote { value, .. } => remote_dialog(app, value),
         Dialog::Update => update_dialog(app),
         Dialog::Form(form) => form_dialog(app, form),
@@ -143,6 +193,73 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
 }
 
 fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>) {
+    let has_privacy_pin = app.preferences.privacy_pin_hash.is_some();
+
+    let vault_badge = if app.db_encrypted {
+        container(
+            row![
+                icon(IconKind::Check, 12.0, IconColor::Fixed(theme::rgb(0x10, 0xb9, 0x81))),
+                text("BD cifrada (AES-256 · Llavero del SO)")
+                    .size(11)
+                    .font(font_medium()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 10])
+        .style(theme::tinted_pill(theme::rgb(0x10, 0xb9, 0x81)))
+    } else {
+        container(
+            row![
+                icon(IconKind::Warning, 12.0, IconColor::Warning),
+                text("Llavero del SO no disponible")
+                    .size(11)
+                    .font(font_medium()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 10])
+        .style(theme::tinted_pill(theme::rgb(0xf5, 0x9e, 0x0b)))
+    };
+
+    let security_bar = container(
+        row![
+            vault_badge,
+            Space::new().width(Length::Fill),
+            button(
+                row![
+                    icon(
+                        IconKind::Key,
+                        12.0,
+                        if has_privacy_pin {
+                            IconColor::Fixed(theme::rgb(0x10, 0xb9, 0x81))
+                        } else {
+                            IconColor::Soft
+                        }
+                    ),
+                    text(if has_privacy_pin {
+                        "Clave de privacidad: Activa"
+                    } else {
+                        "Configurar clave de privacidad"
+                    })
+                    .size(11)
+                    .font(font_medium()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+            )
+            .on_press_maybe((!app.working).then_some(Message::OpenPrivacyConfig))
+            .padding([6, 10])
+            .style(theme::secondary_button),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10])
+    .width(Length::Fill)
+    .style(theme::inset_surface);
+
     let toolbar = row![
         button(
             row![
@@ -159,7 +276,7 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
         button(
             row![
                 icon(IconKind::Import, 13.0, IconColor::Soft),
-                text("Importar JSON").size(12).font(font_medium()),
+                text("Importar").size(12).font(font_medium()),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
@@ -170,7 +287,7 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
         button(
             row![
                 icon(IconKind::Export, 13.0, IconColor::Soft),
-                text("Exportar JSON").size(12).font(font_medium()),
+                text("Exportar").size(12).font(font_medium()),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
@@ -184,6 +301,7 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
 
     let mut list = column![].spacing(7);
     for credential in &app.credentials {
+        let is_revealed = app.revealed_credentials.contains(&credential.id);
         let mut details = column![
             text(&credential.label).size(13).font(font_semibold()),
             text(&credential.username)
@@ -202,30 +320,84 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
             );
         }
 
-        let card = button(
+        if is_revealed {
+            details = details.push(
+                container(
+                    row![
+                        text(&credential.password)
+                            .size(12)
+                            .font(font_mono_semibold())
+                            .width(Length::Fill),
+                        button(
+                            row![
+                                icon(IconKind::Copy, 11.0, IconColor::Soft),
+                                text("Copiar").size(10).font(font_medium()),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center)
+                        )
+                        .on_press(Message::CopyCredentialPassword(credential.id.clone()))
+                        .padding([3, 7])
+                        .style(theme::secondary_button),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(theme::inset_surface),
+            );
+        }
+
+        let card = container(
             row![
                 container(icon(IconKind::Key, 15.0, IconColor::Accent))
                     .padding(8)
                     .style(theme::tinted_pill(theme::rgb(0x3b, 0x82, 0xf6))),
                 details,
-                container(
+                button(
                     row![
-                        icon(IconKind::Edit, 12.0, IconColor::Soft),
-                        text("Editar").size(11).font(font_medium()).style(theme::soft_text),
+                        icon(
+                            if is_revealed {
+                                IconKind::EyeOff
+                            } else {
+                                IconKind::Eye
+                            },
+                            12.0,
+                            IconColor::Soft
+                        ),
+                        text(if is_revealed { "Ocultar" } else { "Ver" })
+                            .size(11)
+                            .font(font_medium())
+                            .style(theme::soft_text),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center)
                 )
+                .on_press(Message::RequestRevealCredential(credential.id.clone()))
                 .padding([5, 9])
-                .style(theme::chip_surface),
+                .style(theme::secondary_button),
+                button(
+                    row![
+                        icon(IconKind::Edit, 12.0, IconColor::Soft),
+                        text("Editar")
+                            .size(11)
+                            .font(font_medium())
+                            .style(theme::soft_text),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::EditCredential(credential.id.clone()))
+                .padding([5, 9])
+                .style(theme::secondary_button),
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Alignment::Center),
         )
-        .on_press(Message::EditCredential(credential.id.clone()))
         .width(Length::Fill)
         .padding([10, 12])
-        .style(theme::secondary_button);
+        .style(theme::chip_surface);
 
         list = list.push(card);
     }
@@ -238,7 +410,7 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
                     text("Aún no hay credenciales guardadas")
                         .size(13)
                         .font(font_semibold()),
-                    text("Crea una credencial reutilizable o importa un archivo JSON existente.")
+                    text("Crea una credencial reutilizable o importa un respaldo (.otxvault / .json).")
                         .size(11)
                         .style(theme::dim_text),
                 ]
@@ -252,9 +424,10 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
     }
 
     let body = column![
+        security_bar,
         toolbar,
         scrollable(list)
-            .height(Length::Fixed(330.0))
+            .height(Length::Fixed(310.0))
             .style(theme::slim_scrollable),
     ]
     .spacing(12)
@@ -280,6 +453,369 @@ fn credentials_dialog(app: &App) -> (Element<'_, Message>, Element<'_, Message>)
     .into();
 
     (body, footer)
+}
+
+fn privacy_config_dialog<'a>(
+    app: &'a App,
+    current: &'a str,
+    new_pin: &'a str,
+    confirm_pin: &'a str,
+    error: &'a str,
+) -> (Element<'a, Message>, Element<'a, Message>) {
+    let has_existing = app.preferences.privacy_pin_hash.is_some();
+    let mut fields = column![].spacing(10);
+
+    if has_existing {
+        fields = fields.push(
+            column![
+                text("Clave actual")
+                    .size(11)
+                    .font(font_semibold())
+                    .style(theme::soft_text),
+                text_input("Introduce tu clave actual", current)
+                    .on_input(|v| Message::Field("current".into(), v))
+                    .secure(true)
+                    .size(13)
+                    .padding([9, 11])
+                    .style(theme::field_style),
+            ]
+            .spacing(5),
+        );
+    }
+
+    fields = fields
+        .push(
+            column![
+                text(if has_existing {
+                    "Nueva clave de privacidad"
+                } else {
+                    "Clave de privacidad (mín. 4 caracteres)"
+                })
+                .size(11)
+                .font(font_semibold())
+                .style(theme::soft_text),
+                text_input("Ej. PIN o contraseña corta", new_pin)
+                    .on_input(|v| Message::Field("new_pin".into(), v))
+                    .secure(true)
+                    .size(13)
+                    .padding([9, 11])
+                    .style(theme::field_style),
+            ]
+            .spacing(5),
+        )
+        .push(
+            column![
+                text("Confirmar clave")
+                    .size(11)
+                    .font(font_semibold())
+                    .style(theme::soft_text),
+                text_input("Repite la clave", confirm_pin)
+                    .on_input(|v| Message::Field("confirm_pin".into(), v))
+                    .on_submit(Message::SavePrivacyConfig)
+                    .secure(true)
+                    .size(13)
+                    .padding([9, 11])
+                    .style(theme::field_style),
+            ]
+            .spacing(5),
+        );
+
+    if !error.is_empty() {
+        fields = fields.push(
+            container(text(error).size(12))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(theme::notice_bar(true)),
+        );
+    }
+
+    let mut footer_row = row![].spacing(8).align_y(Alignment::Center);
+    if has_existing {
+        footer_row = footer_row.push(
+            button(text("Desactivar clave").size(12).font(font_medium()))
+                .on_press(Message::RemovePrivacyConfig)
+                .padding([7, 12])
+                .style(theme::danger_button),
+        );
+    }
+    footer_row = footer_row
+        .push(Space::new().width(Length::Fill))
+        .push(
+            button(text("Volver").size(12).font(font_medium()))
+                .on_press(Message::Credentials)
+                .padding([7, 14])
+                .style(theme::ghost_button),
+        )
+        .push(
+            button(
+                row![
+                    icon(IconKind::Check, 13.0, IconColor::White),
+                    text("Guardar").size(12).font(font_semibold()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::SavePrivacyConfig)
+            .padding([7, 16])
+            .style(theme::primary_button),
+        );
+
+    (fields.into(), footer_row.into())
+}
+
+fn privacy_prompt_dialog<'a>(
+    _app: &'a App,
+    input: &'a str,
+    error: &'a str,
+) -> (Element<'a, Message>, Element<'a, Message>) {
+    let mut body = column![
+        text("Clave de privacidad")
+            .size(11)
+            .font(font_semibold())
+            .style(theme::soft_text),
+        text_input("Introduce tu clave de privacidad", input)
+            .on_input(|v| Message::Field("pin".into(), v))
+            .on_submit(Message::SubmitPrivacyPrompt)
+            .secure(true)
+            .size(13)
+            .padding([9, 11])
+            .style(theme::field_style),
+    ]
+    .spacing(6);
+
+    if !error.is_empty() {
+        body = body.push(
+            container(text(error).size(12))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(theme::notice_bar(true)),
+        );
+    }
+
+    let footer = row![
+        Space::new().width(Length::Fill),
+        button(text("Cancelar").size(12).font(font_medium()))
+            .on_press(Message::Credentials)
+            .padding([7, 14])
+            .style(theme::ghost_button),
+        button(
+            row![
+                icon(IconKind::Check, 13.0, IconColor::White),
+                text("Desbloquear").size(12).font(font_semibold()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        )
+        .on_press(Message::SubmitPrivacyPrompt)
+        .padding([7, 16])
+        .style(theme::primary_button),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    (body.into(), footer.into())
+}
+
+fn export_vault_dialog<'a>(
+    app: &'a App,
+    encrypted: bool,
+    password: &'a str,
+    confirm: &'a str,
+    error: &'a str,
+) -> (Element<'a, Message>, Element<'a, Message>) {
+    let mode_selector = row![
+        button(
+            text("Cifrado (.otxvault · Recomendado)")
+                .size(12)
+                .font(font_medium())
+        )
+        .on_press(Message::SetExportEncrypted(true))
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(if encrypted {
+            theme::primary_button
+        } else {
+            theme::secondary_button
+        }),
+        button(text("JSON sin cifrar").size(12).font(font_medium()))
+            .on_press(Message::SetExportEncrypted(false))
+            .padding([7, 12])
+            .width(Length::Fill)
+            .style(if !encrypted {
+                theme::primary_button
+            } else {
+                theme::secondary_button
+            }),
+    ]
+    .spacing(8);
+
+    let mut body = column![mode_selector].spacing(12);
+
+    if encrypted {
+        body = body
+            .push(
+                text("Protege el archivo con Argon2id + AES-256-GCM. Úsalo para llevar tus sesiones a otra computadora de forma segura.")
+                    .size(11)
+                    .style(theme::dim_text),
+            )
+            .push(
+                column![
+                    text("Contraseña del respaldo (mín. 4 caracteres)")
+                        .size(11)
+                        .font(font_semibold())
+                        .style(theme::soft_text),
+                    text_input("Introduce una contraseña para este archivo", password)
+                        .on_input(|v| Message::Field("password".into(), v))
+                        .secure(true)
+                        .size(13)
+                        .padding([9, 11])
+                        .style(theme::field_style),
+                ]
+                .spacing(5),
+            )
+            .push(
+                column![
+                    text("Confirmar contraseña")
+                        .size(11)
+                        .font(font_semibold())
+                        .style(theme::soft_text),
+                    text_input("Repite la contraseña", confirm)
+                        .on_input(|v| Message::Field("confirm".into(), v))
+                        .on_submit(Message::SubmitExportVault)
+                        .secure(true)
+                        .size(13)
+                        .padding([9, 11])
+                        .style(theme::field_style),
+                ]
+                .spacing(5),
+            );
+    } else {
+        body = body.push(
+            container(
+                row![
+                    icon(IconKind::Warning, 14.0, IconColor::Warning),
+                    text("Atención: el archivo JSON contendrá las contraseñas en texto plano. Guárdalo en un lugar seguro y elimínalo tras importarlo.")
+                        .size(11),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 11])
+            .width(Length::Fill)
+            .style(theme::tinted_pill(theme::rgb(0xf5, 0x9e, 0x0b))),
+        );
+    }
+
+    if !error.is_empty() {
+        body = body.push(
+            container(text(error).size(12))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(theme::notice_bar(true)),
+        );
+    }
+
+    let footer = row![
+        Space::new().width(Length::Fill),
+        button(text("Cancelar").size(12).font(font_medium()))
+            .on_press_maybe((!app.working).then_some(Message::Credentials))
+            .padding([7, 14])
+            .style(theme::ghost_button),
+        button(
+            row![
+                icon(IconKind::Export, 13.0, IconColor::White),
+                text(if encrypted {
+                    "Exportar cifrado"
+                } else {
+                    "Exportar JSON"
+                })
+                .size(12)
+                .font(font_semibold()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        )
+        .on_press_maybe((!app.working).then_some(Message::SubmitExportVault))
+        .padding([7, 16])
+        .style(theme::primary_button),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    (body.into(), footer.into())
+}
+
+fn import_vault_dialog<'a>(
+    app: &'a App,
+    path: &'a std::path::Path,
+    password: &'a str,
+    error: &'a str,
+) -> (Element<'a, Message>, Element<'a, Message>) {
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("respaldo.otxvault");
+
+    let mut body = column![
+        container(
+            row![
+                icon(IconKind::Key, 13.0, IconColor::Accent),
+                text(filename).size(12).font(font_mono()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(theme::inset_surface),
+        column![
+            text("Contraseña del respaldo")
+                .size(11)
+                .font(font_semibold())
+                .style(theme::soft_text),
+            text_input("Introduce la contraseña del archivo", password)
+                .on_input(|v| Message::Field("password".into(), v))
+                .on_submit(Message::SubmitImportVault)
+                .secure(true)
+                .size(13)
+                .padding([9, 11])
+                .style(theme::field_style),
+        ]
+        .spacing(5),
+    ]
+    .spacing(10);
+
+    if !error.is_empty() {
+        body = body.push(
+            container(text(error).size(12))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(theme::notice_bar(true)),
+        );
+    }
+
+    let footer = row![
+        Space::new().width(Length::Fill),
+        button(text("Cancelar").size(12).font(font_medium()))
+            .on_press_maybe((!app.working).then_some(Message::Credentials))
+            .padding([7, 14])
+            .style(theme::ghost_button),
+        button(
+            row![
+                icon(IconKind::Import, 13.0, IconColor::White),
+                text("Descifrar e importar").size(12).font(font_semibold()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        )
+        .on_press_maybe((!app.working).then_some(Message::SubmitImportVault))
+        .padding([7, 16])
+        .style(theme::primary_button),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    (body.into(), footer.into())
 }
 
 fn remote_dialog<'a>(app: &'a App, value: &'a str) -> (Element<'a, Message>, Element<'a, Message>) {

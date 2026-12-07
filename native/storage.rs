@@ -1,5 +1,6 @@
 use std::fs;
 use std::collections::HashSet;
+use std::io::Read;
 use std::sync::Mutex;
 
 use chrono::Utc;
@@ -16,6 +17,9 @@ use crate::models::{
   TunnelUpsertInput,
   WorkspaceTransferData,
 };
+use crate::vault::{enforce_private_file_permissions, DatabaseKey};
+
+const SQLITE_PLAINTEXT_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -41,27 +45,172 @@ pub struct SessionAuth {
 
 pub struct DatabaseState {
   connection: Mutex<Connection>,
+  encrypted: bool,
+}
+
+fn is_plaintext_sqlite_file(path: &Path) -> Result<bool, StorageError> {
+  let meta = fs::metadata(path)?;
+  if meta.len() < SQLITE_PLAINTEXT_HEADER.len() as u64 {
+    return Ok(false);
+  }
+  let mut file = fs::File::open(path)?;
+  let mut header = [0u8; 16];
+  file.read_exact(&mut header)?;
+  Ok(&header == SQLITE_PLAINTEXT_HEADER)
+}
+
+fn apply_sqlcipher_key(connection: &Connection, key: &DatabaseKey) -> Result<(), StorageError> {
+  // Raw 256-bit hex key (x'...') skips PBKDF2 overhead because the key is already
+  // a full-entropy 256-bit random key protected by the OS keyring.
+  connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.as_hex()))?;
+  Ok(())
+}
+
+fn table_counts(connection: &Connection) -> Result<(i64, i64, i64), StorageError> {
+  let sessions: i64 = connection.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
+  let credentials: i64 = connection.query_row("SELECT COUNT(*) FROM credentials", [], |r| r.get(0))?;
+  let tunnels: i64 = connection.query_row("SELECT COUNT(*) FROM tunnels", [], |r| r.get(0))?;
+  Ok((sessions, credentials, tunnels))
+}
+
+fn migrate_plaintext_to_sqlcipher(path: &Path, key: &DatabaseKey) -> Result<(), StorageError> {
+  let tmp_path = path.with_extension("sqlite3.migrating");
+  if tmp_path.exists() {
+    let _ = fs::remove_file(&tmp_path);
+  }
+
+  let expected_counts = {
+    let source = Connection::open(path)?;
+    source.busy_timeout(std::time::Duration::from_secs(5))?;
+    // Ensure WAL changes (if any) are checkpointed before exporting.
+    let _ = source.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let counts = table_counts(&source)?;
+
+    let escaped_tmp = tmp_path
+      .to_str()
+      .ok_or_else(|| StorageError::Path("Ruta temporal de migración inválida".into()))?
+      .replace('\'', "''");
+    let attach_sql = format!(
+      "ATTACH DATABASE '{escaped_tmp}' AS encrypted KEY \"x'{}'\";
+       SELECT sqlcipher_export('encrypted');
+       DETACH DATABASE encrypted;",
+      key.as_hex()
+    );
+    if let Err(err) = source.execute_batch(&attach_sql) {
+      let _ = fs::remove_file(&tmp_path);
+      return Err(StorageError::Database(err));
+    }
+    counts
+  };
+
+  // Verify the encrypted copy opens cleanly and matches every table count before swapping.
+  {
+    let verify = Connection::open(&tmp_path)?;
+    apply_sqlcipher_key(&verify, key)?;
+    verify.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let actual_counts = match table_counts(&verify) {
+      Ok(c) => c,
+      Err(err) => {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+      }
+    };
+    if actual_counts != expected_counts {
+      let _ = fs::remove_file(&tmp_path);
+      return Err(StorageError::Validation(
+        "La verificación posterior al cifrado no coincidió; se conservó la base original".into(),
+      ));
+    }
+  }
+
+  enforce_private_file_permissions(&tmp_path);
+  // Replace original atomically (on Windows remove target first if rename fails).
+  if let Err(rename_err) = fs::rename(&tmp_path, path) {
+    #[cfg(windows)]
+    {
+      let backup = path.with_extension("sqlite3.bak");
+      let _ = fs::remove_file(&backup);
+      fs::rename(path, &backup)?;
+      if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::rename(&backup, path);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(StorageError::Io(err));
+      }
+      let _ = fs::remove_file(&backup);
+    }
+    #[cfg(not(windows))]
+    {
+      let _ = fs::remove_file(&tmp_path);
+      return Err(StorageError::Io(rename_err));
+    }
+  }
+
+  // Clean up any stale journal/WAL sidecars from the unencrypted database.
+  for suffix in ["-wal", "-shm", "-journal"] {
+    let sidecar = path.with_file_name(format!(
+      "{}{}",
+      path.file_name().and_then(|n| n.to_str()).unwrap_or("opentermx.sqlite3"),
+      suffix
+    ));
+    let _ = fs::remove_file(sidecar);
+  }
+  enforce_private_file_permissions(path);
+  Ok(())
 }
 
 impl DatabaseState {
   /// Existing databases are opened without migrations or demo inserts.
   pub fn open(path: &Path) -> Result<Self, StorageError> {
+    Self::open_with_key(path, None)
+  }
+
+  /// Opens the SQLite database. When `key` is provided:
+  /// - New databases are created encrypted with SQLCipher (AES-256).
+  /// - Existing plaintext databases are atomically migrated to SQLCipher after verification.
+  /// - Existing encrypted databases are unlocked with `key`.
+  pub fn open_with_key(path: &Path, key: Option<&DatabaseKey>) -> Result<Self, StorageError> {
     let exists = path.exists();
     if !exists {
-      if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+      if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+      }
     }
+
+    let mut encrypted = false;
+    if let Some(db_key) = key {
+      if exists && is_plaintext_sqlite_file(path)? {
+        migrate_plaintext_to_sqlcipher(path, db_key)?;
+      }
+      encrypted = true;
+    } else if exists && !is_plaintext_sqlite_file(path)? {
+      return Err(StorageError::Validation(
+        "La base de datos está cifrada, pero no se pudo obtener la llave del llavero del sistema".into(),
+      ));
+    }
+
     let connection = Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    if let Some(db_key) = key {
+      apply_sqlcipher_key(&connection, db_key)?;
+    }
     connection.execute_batch("PRAGMA foreign_keys = ON;")?;
     if !exists {
       connection.execute_batch(include_str!("../database/schema.sql"))?;
     }
-    let state = Self { connection: Mutex::new(connection) };
+    enforce_private_file_permissions(path);
+    let state = Self {
+      connection: Mutex::new(connection),
+      encrypted,
+    };
     // Validate compatibility using read-only queries. Never ALTER an existing DB.
     state.list_sessions()?;
     state.list_credentials()?;
     state.list_tunnels()?;
     Ok(state)
+  }
+
+  pub fn is_encrypted(&self) -> bool {
+    self.encrypted
   }
 
   pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, StorageError> {
@@ -718,5 +867,124 @@ impl DatabaseState {
     )?;
 
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::env;
+
+  fn temp_db_path(name: &str) -> std::path::PathBuf {
+    let dir = env::temp_dir().join(format!(
+      "opentermx-sqlcipher-test-{}-{}",
+      name,
+      uuid::Uuid::new_v4()
+    ));
+    let _ = fs::create_dir_all(&dir);
+    dir.join("opentermx.sqlite3")
+  }
+
+  #[test]
+  fn new_database_with_key_is_fully_encrypted_on_disk() {
+    let path = temp_db_path("new-enc");
+    let key = DatabaseKey::generate();
+    {
+      let db = DatabaseState::open_with_key(&path, Some(&key)).expect("open encrypted db");
+      assert!(db.is_encrypted());
+      db.save_credential(CredentialUpsertInput {
+        id: None,
+        label: "Produccion".into(),
+        username: "deploy".into(),
+        password: "UltraSecretPassword123!".into(),
+        note: "servidor critico".into(),
+      })
+      .expect("save credential");
+    }
+
+    // Raw file must NOT start with plaintext SQLite header or contain plaintext secrets
+    let raw = fs::read(&path).expect("read raw db");
+    assert!(!raw.starts_with(SQLITE_PLAINTEXT_HEADER));
+    assert!(!raw
+      .windows("UltraSecretPassword123!".len())
+      .any(|w| w == b"UltraSecretPassword123!"));
+
+    // Wrong key must fail
+    let wrong_key = DatabaseKey::generate();
+    assert!(DatabaseState::open_with_key(&path, Some(&wrong_key)).is_err());
+
+    // Opening without key must fail
+    assert!(DatabaseState::open_with_key(&path, None).is_err());
+
+    // Correct key opens and reads data cleanly
+    let db = DatabaseState::open_with_key(&path, Some(&key)).expect("reopen with key");
+    let creds = db.list_credentials().expect("list credentials");
+    assert_eq!(creds.len(), 1);
+    assert_eq!(creds[0].password, "UltraSecretPassword123!");
+
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+  }
+
+  #[test]
+  fn plaintext_database_migrates_atomically_to_sqlcipher_without_data_loss() {
+    let path = temp_db_path("migrate");
+    {
+      let db = DatabaseState::open(&path).expect("open plaintext db");
+      assert!(!db.is_encrypted());
+      let cred = db
+        .save_credential(CredentialUpsertInput {
+          id: Some("cred-1".into()),
+          label: "DB Master".into(),
+          username: "admin".into(),
+          password: "LegacyPlaintextPassword!".into(),
+          note: "antes de cifrar".into(),
+        })
+        .expect("save cred");
+      db.save_session(SessionUpsertInput {
+        id: Some("sess-1".into()),
+        name: "Prod API".into(),
+        host: "192.168.99.42".into(),
+        port: 2222,
+        username: String::new(),
+        environment: "PRD".into(),
+        group_name: "Core".into(),
+        color: "#3b82f6".into(),
+        description: "legacy session".into(),
+        favorite: true,
+        auth_kind: "credential".into(),
+        credential_id: Some(cred.id),
+        password: None,
+      })
+      .expect("save session");
+    }
+
+    // Confirm it starts as plaintext SQLite
+    assert!(is_plaintext_sqlite_file(&path).unwrap());
+
+    // Reopen with SQLCipher key -> automatic atomic migration
+    let key = DatabaseKey::generate();
+    {
+      let db = DatabaseState::open_with_key(&path, Some(&key)).expect("migrate to encrypted");
+      assert!(db.is_encrypted());
+      let creds = db.list_credentials().expect("list creds");
+      let sessions = db.list_sessions().expect("list sessions");
+      assert_eq!(creds.len(), 1);
+      assert_eq!(creds[0].password, "LegacyPlaintextPassword!");
+      assert_eq!(sessions.len(), 1);
+      assert_eq!(sessions[0].host, "192.168.99.42");
+      assert_eq!(sessions[0].port, 2222);
+    }
+
+    // Confirm raw file is now encrypted and leaks neither password nor host IP
+    assert!(!is_plaintext_sqlite_file(&path).unwrap());
+    let raw = fs::read(&path).expect("read migrated file");
+    assert!(!raw
+      .windows("LegacyPlaintextPassword!".len())
+      .any(|w| w == b"LegacyPlaintextPassword!"));
+    assert!(!raw
+      .windows("192.168.99.42".len())
+      .any(|w| w == b"192.168.99.42"));
+
+    let _ = fs::remove_dir_all(path.parent().unwrap());
   }
 }

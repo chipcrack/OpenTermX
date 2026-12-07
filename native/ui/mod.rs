@@ -33,6 +33,7 @@ use opentermx_native::{
     sftp::{self, Conflict, Entry, Progress, Transfer},
     storage::DatabaseState,
     updater::{self, DownloadProgress, InstallOutcome, UpdateInfo},
+    vault,
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,7 @@ pub(crate) struct Preferences {
     pub font_size: Option<f32>,
     pub sidebar_hidden: bool,
     pub terminal_theme: Option<String>,
+    pub privacy_pin_hash: Option<String>,
 }
 
 struct Backend {
@@ -113,6 +115,10 @@ enum Background {
     },
     UpdateProgress(DownloadProgress),
     UpdateFinished(Result<InstallOutcome, String>),
+    ImportVaultLoaded {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +152,15 @@ pub enum Message {
     EditSession(String),
     Credentials,
     EditCredential(String),
+    RequestRevealCredential(String),
+    CopyCredentialPassword(String),
+    OpenPrivacyConfig,
+    SavePrivacyConfig,
+    RemovePrivacyConfig,
+    SubmitPrivacyPrompt,
+    SetExportEncrypted(bool),
+    SubmitExportVault,
+    SubmitImportVault,
     Field(String, String),
     Flag(bool),
     Reveal(bool),
@@ -209,9 +224,39 @@ impl Form {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum PrivacyAction {
+    RevealCredential(String),
+    RevealFormPassword(Form),
+    OpenExport,
+}
+
 pub(crate) enum Dialog {
     Form(Form),
     Credentials,
+    PrivacyConfig {
+        current: String,
+        new_pin: String,
+        confirm_pin: String,
+        error: String,
+    },
+    PrivacyPrompt {
+        action: PrivacyAction,
+        input: String,
+        error: String,
+    },
+    ExportVault {
+        encrypted: bool,
+        password: String,
+        confirm: String,
+        error: String,
+    },
+    ImportVault {
+        path: PathBuf,
+        bytes: Vec<u8>,
+        password: String,
+        error: String,
+    },
     Remote {
         rename: Option<String>,
         value: String,
@@ -230,6 +275,8 @@ pub(crate) struct Tab {
 
 pub struct App {
     backend: Option<Arc<Backend>>,
+    pub(crate) db_encrypted: bool,
+    pub(crate) revealed_credentials: BTreeSet<String>,
     pub(crate) logo: image::Handle,
     directory: PathBuf,
     tx: mpsc::Sender<Background>,
@@ -277,21 +324,45 @@ impl App {
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
-        let result = (|| {
+        let result = (|| -> Result<(Arc<Backend>, Option<String>), String> {
             if directory.as_os_str().is_empty() {
                 return Err("No se encontró la ubicación de datos".to_string());
             }
-            let db = DatabaseState::open(&directory.join("opentermx.sqlite3"))
-                .map_err(|e| e.to_string())?;
-            let trust = HostKeyStore::open(&directory.join("known-hosts.sqlite3"))?;
-            Ok(Arc::new(Backend { db, trust }))
+            let db_path = directory.join("opentermx.sqlite3");
+            let known_hosts_path = directory.join("known-hosts.sqlite3");
+            let (db, warning) = match vault::load_or_create_os_db_key() {
+                Ok(key) => (
+                    DatabaseState::open_with_key(&db_path, Some(&key))
+                        .map_err(|e| e.to_string())?,
+                    None,
+                ),
+                Err(vault_err) => {
+                    let db = DatabaseState::open_with_key(&db_path, None)
+                        .map_err(|e| format!("{e} ({vault_err})"))?;
+                    (
+                        db,
+                        Some(format!(
+                            "Llavero del sistema no disponible ({vault_err}); usando modo sin cifrado"
+                        )),
+                    )
+                }
+            };
+            let trust = HostKeyStore::open(&known_hosts_path)?;
+            vault::enforce_private_file_permissions(&known_hosts_path);
+            Ok((Arc::new(Backend { db, trust }), warning))
         })();
-        let (backend, notice, notice_is_error) = match result {
-            Ok(backend) => (Some(backend), String::new(), false),
-            Err(e) => (None, e, true),
+        let (backend, db_encrypted, notice, notice_is_error) = match result {
+            Ok((backend, warning)) => {
+                let encrypted = backend.db.is_encrypted();
+                let notice = warning.unwrap_or_default();
+                (Some(backend), encrypted, notice, false)
+            }
+            Err(e) => (None, false, e, true),
         };
         let app = Self {
             backend,
+            db_encrypted,
+            revealed_credentials: BTreeSet::new(),
             logo: image::Handle::from_bytes(APP_ICON_BYTES),
             directory,
             tx,
@@ -677,6 +748,16 @@ impl App {
                                 }
                             }
                         }
+                        Background::ImportVaultLoaded { path, bytes } => {
+                            self.working = false;
+                            self.notice.clear();
+                            self.dialog = Some(Dialog::ImportVault {
+                                path,
+                                bytes,
+                                password: String::new(),
+                                error: String::new(),
+                            });
+                        }
                     }
                 }
             }
@@ -916,6 +997,7 @@ impl App {
             }
             Message::Credentials => {
                 self.notice.clear();
+                self.revealed_credentials.clear();
                 self.dialog = Some(Dialog::Credentials);
             }
             Message::EditCredential(id) => {
@@ -934,11 +1016,236 @@ impl App {
                 self.notice.clear();
                 self.dialog = Some(Dialog::Form(f));
             }
+            Message::RequestRevealCredential(id) => {
+                if self.revealed_credentials.remove(&id) {
+                    return Task::none();
+                }
+                if self.preferences.privacy_pin_hash.is_some() {
+                    self.notice.clear();
+                    self.dialog = Some(Dialog::PrivacyPrompt {
+                        action: PrivacyAction::RevealCredential(id),
+                        input: String::new(),
+                        error: String::new(),
+                    });
+                } else {
+                    self.revealed_credentials.insert(id);
+                }
+            }
+            Message::CopyCredentialPassword(id) => {
+                if self.revealed_credentials.contains(&id) {
+                    if let Some(password) = self
+                        .credentials
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| c.password.clone())
+                    {
+                        self.set_notice("Contraseña copiada al portapapeles", false);
+                        return iced::clipboard::write(password);
+                    }
+                }
+            }
+            Message::OpenPrivacyConfig => {
+                self.notice.clear();
+                self.dialog = Some(Dialog::PrivacyConfig {
+                    current: String::new(),
+                    new_pin: String::new(),
+                    confirm_pin: String::new(),
+                    error: String::new(),
+                });
+            }
+            Message::SavePrivacyConfig => {
+                if let Some(Dialog::PrivacyConfig {
+                    current,
+                    new_pin,
+                    confirm_pin,
+                    error,
+                }) = &mut self.dialog
+                {
+                    if let Some(existing_hash) = &self.preferences.privacy_pin_hash {
+                        if !vault::verify_privacy_passphrase(current, existing_hash) {
+                            *error = "La clave de privacidad actual es incorrecta".into();
+                            return Task::none();
+                        }
+                    }
+                    if new_pin.len() < 4 {
+                        *error = "La nueva clave debe tener al menos 4 caracteres".into();
+                        return Task::none();
+                    }
+                    if new_pin != confirm_pin {
+                        *error = "Las claves no coinciden".into();
+                        return Task::none();
+                    }
+                    match vault::hash_privacy_passphrase(new_pin) {
+                        Ok(hash) => {
+                            self.preferences.privacy_pin_hash = Some(hash);
+                            self.save_preferences();
+                            self.revealed_credentials.clear();
+                            self.dialog = Some(Dialog::Credentials);
+                            self.set_notice(
+                                "Clave de privacidad activada para ver y exportar contraseñas",
+                                false,
+                            );
+                        }
+                        Err(e) => *error = e,
+                    }
+                }
+            }
+            Message::RemovePrivacyConfig => {
+                if let Some(Dialog::PrivacyConfig {
+                    current, error, ..
+                }) = &mut self.dialog
+                {
+                    if let Some(existing_hash) = &self.preferences.privacy_pin_hash {
+                        if !vault::verify_privacy_passphrase(current, existing_hash) {
+                            *error = "Introduce tu clave actual para desactivarla".into();
+                            return Task::none();
+                        }
+                    }
+                    self.preferences.privacy_pin_hash = None;
+                    self.save_preferences();
+                    self.dialog = Some(Dialog::Credentials);
+                    self.set_notice("Clave de privacidad desactivada", false);
+                }
+            }
+            Message::SubmitPrivacyPrompt => {
+                let Some(Dialog::PrivacyPrompt {
+                    action,
+                    input,
+                    error,
+                }) = &mut self.dialog
+                else {
+                    return Task::none();
+                };
+                let valid = self
+                    .preferences
+                    .privacy_pin_hash
+                    .as_deref()
+                    .map(|h| vault::verify_privacy_passphrase(input, h))
+                    .unwrap_or(true);
+                if !valid {
+                    *error = "Clave de privacidad incorrecta".into();
+                    return Task::none();
+                }
+                let action = action.clone();
+                match action {
+                    PrivacyAction::RevealCredential(id) => {
+                        self.revealed_credentials.insert(id);
+                        self.dialog = Some(Dialog::Credentials);
+                    }
+                    PrivacyAction::RevealFormPassword(mut form) => {
+                        form.reveal = true;
+                        self.dialog = Some(Dialog::Form(form));
+                    }
+                    PrivacyAction::OpenExport => {
+                        self.dialog = Some(Dialog::ExportVault {
+                            encrypted: true,
+                            password: String::new(),
+                            confirm: String::new(),
+                            error: String::new(),
+                        });
+                    }
+                }
+            }
+            Message::SetExportEncrypted(value) => {
+                if let Some(Dialog::ExportVault {
+                    encrypted, error, ..
+                }) = &mut self.dialog
+                {
+                    *encrypted = value;
+                    error.clear();
+                }
+            }
+            Message::SubmitExportVault => {
+                let Some(Dialog::ExportVault {
+                    encrypted,
+                    password,
+                    confirm,
+                    error,
+                }) = &mut self.dialog
+                else {
+                    return Task::none();
+                };
+                if *encrypted {
+                    if password.len() < 4 {
+                        *error = "La contraseña del respaldo debe tener al menos 4 caracteres".into();
+                        return Task::none();
+                    }
+                    if password != confirm {
+                        *error = "Las contraseñas no coinciden".into();
+                        return Task::none();
+                    }
+                    let pass = password.clone();
+                    self.start_export_workspace(Some(pass));
+                } else {
+                    self.start_export_workspace(None);
+                }
+            }
+            Message::SubmitImportVault => {
+                let Some(Dialog::ImportVault {
+                    path,
+                    bytes,
+                    password,
+                    error,
+                }) = &mut self.dialog
+                else {
+                    return Task::none();
+                };
+                if password.is_empty() {
+                    *error = "Introduce la contraseña del respaldo".into();
+                    return Task::none();
+                }
+                match vault::decrypt_workspace_backup(bytes, password) {
+                    Ok(data) => {
+                        let _ = path;
+                        self.finish_import_data(data);
+                    }
+                    Err(e) => {
+                        *error = e;
+                    }
+                }
+            }
             Message::Field(key, value) => match &mut self.dialog {
                 Some(Dialog::Form(f)) => {
                     f.values.insert(key, value);
                 }
                 Some(Dialog::Remote { value: current, .. }) => *current = value,
+                Some(Dialog::PrivacyConfig {
+                    current,
+                    new_pin,
+                    confirm_pin,
+                    error,
+                }) => {
+                    error.clear();
+                    match key.as_str() {
+                        "current" => *current = value,
+                        "new_pin" => *new_pin = value,
+                        "confirm_pin" => *confirm_pin = value,
+                        _ => (),
+                    }
+                }
+                Some(Dialog::PrivacyPrompt { input, error, .. }) => {
+                    error.clear();
+                    *input = value;
+                }
+                Some(Dialog::ExportVault {
+                    password,
+                    confirm,
+                    error,
+                    ..
+                }) => {
+                    error.clear();
+                    match key.as_str() {
+                        "password" => *password = value,
+                        "confirm" => *confirm = value,
+                        _ => (),
+                    }
+                }
+                Some(Dialog::ImportVault {
+                    password, error, ..
+                }) => {
+                    error.clear();
+                    *password = value;
+                }
                 _ => (),
             },
             Message::Flag(value) => {
@@ -948,18 +1255,49 @@ impl App {
             }
             Message::Reveal(value) => {
                 if let Some(Dialog::Form(f)) = &mut self.dialog {
-                    f.reveal = value;
+                    if value
+                        && f.id.is_some()
+                        && !f.get("password").is_empty()
+                        && self.preferences.privacy_pin_hash.is_some()
+                    {
+                        let form_clone = f.clone();
+                        self.dialog = Some(Dialog::PrivacyPrompt {
+                            action: PrivacyAction::RevealFormPassword(form_clone),
+                            input: String::new(),
+                            error: String::new(),
+                        });
+                    } else {
+                        f.reveal = value;
+                    }
                 }
             }
             Message::Save => self.save_form(),
             Message::DeleteRecord => self.delete_record(),
             Message::Dismiss => {
                 if !self.working && !self.updating {
+                    self.revealed_credentials.clear();
                     self.dialog = None;
                 }
             }
-            Message::Import => self.transfer_workspace(false),
-            Message::Export => self.transfer_workspace(true),
+            Message::Import => self.start_import_picker(),
+            Message::Export => {
+                if self.preferences.privacy_pin_hash.is_some() {
+                    self.notice.clear();
+                    self.dialog = Some(Dialog::PrivacyPrompt {
+                        action: PrivacyAction::OpenExport,
+                        input: String::new(),
+                        error: String::new(),
+                    });
+                } else {
+                    self.notice.clear();
+                    self.dialog = Some(Dialog::ExportVault {
+                        encrypted: true,
+                        password: String::new(),
+                        confirm: String::new(),
+                        error: String::new(),
+                    });
+                }
+            }
             Message::RemotePath(value) => self.remote_draft = value,
             Message::Navigate(path) => self.load_directory(Some(path)),
             Message::Home => self.load_directory(None),
@@ -1153,7 +1491,7 @@ impl App {
         });
     }
 
-    fn transfer_workspace(&mut self, export: bool) {
+    fn start_export_workspace(&mut self, passphrase: Option<String>) {
         if self.working {
             return;
         }
@@ -1164,50 +1502,116 @@ impl App {
         self.working = true;
         std::thread::spawn(move || {
             let result = (|| {
-                if export {
-                    let Some(path) = rfd::FileDialog::new()
+                let is_encrypted = passphrase.is_some();
+                let dialog = if is_encrypted {
+                    rfd::FileDialog::new()
+                        .add_filter("Respaldo cifrado OpenTermX", &["otxvault"])
+                        .set_file_name("opentermx-respaldo.otxvault")
+                } else {
+                    rfd::FileDialog::new()
                         .add_filter("JSON", &["json"])
                         .set_file_name("opentermx-credenciales-sesiones.json")
-                        .save_file()
-                    else {
-                        return Err("Exportación cancelada".into());
-                    };
-                    let data = backend
-                        .db
-                        .export_workspace_data()
-                        .map_err(|e| e.to_string())?;
-                    std::fs::write(
-                        &path,
-                        serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?,
-                    )
+                };
+                let Some(path) = dialog.save_file() else {
+                    return Err("Exportación cancelada".into());
+                };
+                let data = backend
+                    .db
+                    .export_workspace_data()
                     .map_err(|e| e.to_string())?;
-                    Ok(format!("Exportado: {}", path.display()))
+                let bytes = match passphrase {
+                    Some(pass) => vault::encrypt_workspace_backup(&data, &pass)?,
+                    None => serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?,
+                };
+                std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+                vault::enforce_private_file_permissions(&path);
+                if is_encrypted {
+                    Ok(format!("Respaldo cifrado exportado: {}", path.display()))
                 } else {
-                    let Some(path) = rfd::FileDialog::new()
-                        .add_filter("JSON", &["json"])
-                        .pick_file()
-                    else {
-                        return Err("Importación cancelada".into());
-                    };
-                    let data: WorkspaceTransferData =
-                        serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                            .map_err(|e| e.to_string())?;
-                    if !confirm(
-                        "Importar sesiones y credenciales",
-                        &format!(
-                            "Importar {} sesiones y {} credenciales. Los registros con el mismo ID se actualizarán. ¿Continuar?",
-                            data.sessions.len(),
-                            data.credentials.len()
-                        ),
-                    ) {
-                        return Err("Importación cancelada".into());
-                    }
-                    backend
-                        .db
-                        .import_workspace_data(data)
-                        .map_err(|e| e.to_string())?;
-                    Ok("Importación completada".into())
+                    Ok(format!("Exportado (JSON): {}", path.display()))
                 }
+            })();
+            let _ = tx.send(Background::Changed(result));
+        });
+    }
+
+    fn start_import_picker(&mut self) {
+        if self.working {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        self.working = true;
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Respaldo OpenTermX", &["otxvault", "json"])
+                .pick_file()
+            else {
+                let _ = tx.send(Background::Changed(Err("Importación cancelada".into())));
+                return;
+            };
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tx.send(Background::Changed(Err(e.to_string())));
+                    return;
+                }
+            };
+            if vault::is_encrypted_backup(&bytes) {
+                let _ = tx.send(Background::ImportVaultLoaded { path, bytes });
+                return;
+            }
+            let result = (|| {
+                let data: WorkspaceTransferData =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if !confirm(
+                    "Importar sesiones y credenciales",
+                    &format!(
+                        "Importar {} sesiones y {} credenciales. Los registros con el mismo ID se actualizarán. ¿Continuar?",
+                        data.sessions.len(),
+                        data.credentials.len()
+                    ),
+                ) {
+                    return Err("Importación cancelada".into());
+                }
+                backend
+                    .db
+                    .import_workspace_data(data)
+                    .map_err(|e| e.to_string())?;
+                Ok("Importación completada".into())
+            })();
+            let _ = tx.send(Background::Changed(result));
+        });
+    }
+
+    fn finish_import_data(&mut self, data: WorkspaceTransferData) {
+        if self.working {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        self.working = true;
+        std::thread::spawn(move || {
+            let result = (|| {
+                if !confirm(
+                    "Importar respaldo cifrado",
+                    &format!(
+                        "Importar {} sesiones y {} credenciales. Los registros con el mismo ID se actualizarán. ¿Continuar?",
+                        data.sessions.len(),
+                        data.credentials.len()
+                    ),
+                ) {
+                    return Err("Importación cancelada".into());
+                }
+                backend
+                    .db
+                    .import_workspace_data(data)
+                    .map_err(|e| e.to_string())?;
+                Ok("Respaldo cifrado importado correctamente".into())
             })();
             let _ = tx.send(Background::Changed(result));
         });

@@ -34,6 +34,8 @@ Rápido, liviano y multiplataforma — construido con `iced`, `alacritty_termina
 | **6 temas de terminal en vivo** | Cambia el esquema de colores al instante desde la barra de herramientas: **Tokyo Night**, **Catppuccin**, **Dracula**, **Cyber Ocean**, **Emerald** y **Daylight**. |
 | **Explorador SFTP integrado** | Navegación remota con *breadcrumbs* clicables, subida y descarga de archivos, creación de carpetas, renombrado, borrado y control de conflictos. |
 | **Sesiones y credenciales** | Organización por grupos colapsables, búsqueda en tiempo real, filtro de favoritos, etiquetas de entorno (`DEV`, `STG`, `PRD`), colores personalizados e importación/exportación en JSON. |
+| **Bóveda cifrada (SQLCipher)** | Toda la base de datos `opentermx.sqlite3` (contraseñas, IPs, hosts y usuarios) se cifra con **AES-256** mediante llave aleatoria guardada en el **llavero nativo del SO** (*GNOME Keyring / KWallet*, *Keychain*, *Credential Manager*), con desbloqueo silencioso al abrir la app y permisos `0600`. |
+| **Clave de privacidad y respaldos** | Clave opcional (**Argon2id**) que solo se solicita al **ver contraseñas** o **exportar** (sin interrumpir tus conexiones SSH), más exportación e importación cifrada en formato **`.otxvault`** (`Argon2id + AES-256-GCM`). |
 | **Seguridad SSH (TOFU)** | Verificación de huella **SHA-256** del servidor antes de enviar credenciales, almacén dedicado (`known-hosts.sqlite3`) y bloqueo automático ante cambios inesperados de clave. |
 | **Actualizador integrado** | Comprueba nuevas versiones en GitHub Releases, valida integridad con `SHA256SUMS.txt` y aplica o lanza el instalador cerrando la instancia anterior de forma segura. |
 | **Interfaz Claro / Oscuro** | Diseño nativo GPU-acelerado con `iced 0.14`, barra superior flotante e íconos vectoriales nítidos sin dependencias web. |
@@ -104,7 +106,8 @@ OpenTermX es un único proyecto Rust sin dependencias de Node.js ni motores de n
 | **Interfaz gráfica nativa** | [`iced 0.14`](https://iced.rs/) (`tokio`, `canvas`, `image`, `advanced`) |
 | **Emulador de terminal** | `iced_term` + `alacritty_terminal` (vendored en `vendor/iced_term/`) |
 | **Protocolo SSH & SFTP** | `ssh2` (`vendored-openssl` en Linux/macOS, `openssl-on-win32` en Windows) |
-| **Persistencia local** | `rusqlite` (SQLite embebido) |
+| **Persistencia cifrada** | `rusqlite` con **SQLCipher** embebido (`AES-256`) + `keyring` (llavero nativo del SO) |
+| **Criptografía de respaldos** | `argon2` (`Argon2id`) + `aes-gcm` (`AES-256-GCM`) + `zeroize` |
 | **Actualizador seguro** | `ureq` (TLS/rustls) + `sha2` + `self-replace` |
 | **Empaquetado nativo** | `cargo-packager` (`.deb`, `.AppImage`, `.app`, `NSIS`) + `create-dmg` |
 
@@ -123,6 +126,7 @@ OpenTermX/
 │   ├── sftp.rs              # Cliente y transferencias SFTP
 │   ├── storage.rs           # Persistencia SQLite (sesiones y credenciales)
 │   ├── updater.rs           # Auto-actualizador multiplataforma con SHA-256
+│   ├── vault.rs             # Llavero del SO, clave de privacidad y respaldos .otxvault
 │   ├── worker.rs            # Tareas asíncronas en segundo plano
 │   ├── models/              # Modelos de datos (Session, Credential, Transfer)
 │   └── ui/                  # Interfaz modular en iced
@@ -180,9 +184,9 @@ OpenTermX guarda toda tu configuración localmente en el directorio estándar de
 | **Windows** | `%APPDATA%\com.opentermx.desktop\` |
 
 Archivos almacenados:
-- `opentermx.sqlite3` — Sesiones y credenciales guardadas.
+- `opentermx.sqlite3` — Base de datos cifrada con **SQLCipher (AES-256)** usando una llave de 256 bits guardada en el llavero del sistema operativo (permisos `0600` en Linux/macOS). Si actualizas desde una versión anterior en texto plano, se migra automáticamente de forma atómica y verificada.
 - `known-hosts.sqlite3` — Huellas SHA-256 de servidores SSH verificados.
-- `native-preferences.json` — Tema de la app, tema de terminal y tamaño de fuente.
+- `native-preferences.json` — Tema de la app, tema de terminal, tamaño de fuente y hash `Argon2id` de la clave de privacidad (si está activada).
 
 ---
 
