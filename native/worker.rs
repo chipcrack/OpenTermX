@@ -1,7 +1,9 @@
 //! A Rust PTY child bridges iced_term to libssh2. No shell, ssh executable,
 //! command interpolation, passwords in argv or browser runtime are involved.
 use std::{io::{Read, Write, ErrorKind}, sync::mpsc, time::{Duration, Instant}, collections::VecDeque};
-use opentermx_native::{connection, data_directory, host_keys::HostKeyStore, storage::DatabaseState};
+use opentermx_native::{
+    connection, data_directory, host_keys::HostKeyStore, storage::DatabaseState, vault,
+};
 
 struct RawMode;
 impl Drop for RawMode { fn drop(&mut self) { let _ = crossterm::terminal::disable_raw_mode(); } }
@@ -10,7 +12,14 @@ pub fn run(session_id: &str) -> Result<(),String> {
     crossterm::terminal::enable_raw_mode().map_err(|e| format!("PTY local: {e}"))?;
     let _raw = RawMode;
     let directory = data_directory()?;
-    let db = DatabaseState::open(&directory.join("opentermx.sqlite3")).map_err(|e| e.to_string())?;
+    let db_path = directory.join("opentermx.sqlite3");
+    let db = match vault::load_or_create_os_db_key() {
+        Ok(key) => {
+            DatabaseState::open_with_key(&db_path, Some(&key)).map_err(|e| e.to_string())?
+        }
+        Err(vault_err) => DatabaseState::open_with_key(&db_path, None)
+            .map_err(|e| format!("{e} ({vault_err})"))?,
+    };
     let trust = HostKeyStore::open(&directory.join("known-hosts.sqlite3"))?;
     let auth = db.resolve_session_auth(session_id).map_err(|e| e.to_string())?;
     let ssh = connection::connect(&auth,&trust,&connection::confirm_native)?;
