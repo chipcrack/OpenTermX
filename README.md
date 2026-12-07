@@ -1,230 +1,211 @@
+<div align="center">
+
+<img src="assets/app-icon.png" alt="OpenTermX Logo" width="104" />
+
 # OpenTermX
 
-OpenTermX es una aplicacion de escritorio para organizar sesiones remotas, abrir terminales SSH y trabajar con tuneles y archivos desde una sola interfaz.
+**Cliente SSH y explorador SFTP de escritorio, 100% nativo en Rust.**
 
-Esta construida con Tauri 2, React, TypeScript, Rust, `xterm.js` y SQLite local.
+Rápido, liviano y multiplataforma — construido con `iced`, `alacritty_terminal` (`iced_term`), `ssh2` y `SQLite`, sin Electron ni WebViews.
 
-## Que puedes hacer hoy
+[![Rust](https://img.shields.io/badge/Rust-100%25%20Nativo-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Release](https://img.shields.io/github/v/release/chipcrack/OpenTermX?style=for-the-badge&logo=github&color=2563EB)](https://github.com/chipcrack/OpenTermX/releases/latest)
+[![Plataformas](https://img.shields.io/badge/Plataformas-Linux%20%7C%20macOS%20%7C%20Windows-10B981?style=for-the-badge)](#descarga-e-instalación)
+[![Licencia](https://img.shields.io/badge/Licencia-MIT-6366F1?style=for-the-badge)](Cargo.toml)
 
-- guardar sesiones de conexion en SQLite local
-- crear, editar y eliminar sesiones desde la interfaz
-- abrir terminales SSH interactivas
-- crear y administrar tuneles por sesion
-- explorar archivos en un panel SFTP
-- guardar credenciales localmente para reutilizarlas
-- usar tema claro y oscuro
+<p>
+  <a href="#características">Características</a> •
+  <a href="#descarga-e-instalación">Descarga e instalación</a> •
+  <a href="#atajos-de-teclado">Atajos</a> •
+  <a href="#arquitectura-y-stack">Arquitectura</a> •
+  <a href="#desarrollo-local">Desarrollo</a> •
+  <a href="#empaquetado-y-releases">Releases</a>
+</p>
 
-## Descargas e instalacion
+</div>
 
-Los builds publicados suelen incluir:
+---
 
-- macOS: `.app` y `.dmg`
-- Windows: `.msi` y `setup.exe`
-- Linux: `.deb` y, cuando este disponible, `.AppImage`
+## Características
 
-### macOS
+| Módulo | Qué incluye |
+| :--- | :--- |
+| **Terminal SSH moderna** | Múltiples pestañas con color por sesión, cursor vertical luminoso, selección estilizada, menú contextual con clic derecho, zoom fluido y soporte completo de teclado numérico (*Numpad*). |
+| **6 temas de terminal en vivo** | Cambia el esquema de colores al instante desde la barra de herramientas: **Tokyo Night**, **Catppuccin**, **Dracula**, **Cyber Ocean**, **Emerald** y **Daylight**. |
+| **Explorador SFTP integrado** | Navegación remota con *breadcrumbs* clicables, subida y descarga de archivos, creación de carpetas, renombrado, borrado y control de conflictos. |
+| **Sesiones y credenciales** | Organización por grupos colapsables, búsqueda en tiempo real, filtro de favoritos, etiquetas de entorno (`DEV`, `STG`, `PRD`), colores personalizados e importación/exportación en JSON. |
+| **Seguridad SSH (TOFU)** | Verificación de huella **SHA-256** del servidor antes de enviar credenciales, almacén dedicado (`known-hosts.sqlite3`) y bloqueo automático ante cambios inesperados de clave. |
+| **Actualizador integrado** | Comprueba nuevas versiones en GitHub Releases, valida integridad con `SHA256SUMS.txt` y aplica o lanza el instalador cerrando la instancia anterior de forma segura. |
+| **Interfaz Claro / Oscuro** | Diseño nativo GPU-acelerado con `iced 0.14`, barra superior flotante e íconos vectoriales nítidos sin dependencias web. |
 
-Por ahora la app se construye sin firma de Apple. Eso significa que macOS puede bloquearla al abrirla por primera vez aunque el archivo sea legitimo.
+---
 
-Flujo recomendado:
+## Descarga e instalación
 
-1. Descarga el `.dmg`.
-2. Abre el `.dmg`.
-3. Arrastra `OpenTermX.app` a `Applications`.
-4. Si macOS muestra un mensaje tipo "la app esta dañada" o no permite abrirla, abre `Terminal`.
-5. Escribe `xattr -cr ` y, sin presionar Enter todavia, arrastra `OpenTermX.app` a la ventana de Terminal.
-6. Presiona Enter.
-7. Intenta abrir la app de nuevo.
+Descarga la última versión desde [**GitHub Releases**](https://github.com/chipcrack/OpenTermX/releases/latest). Cada publicación incluye verificación de integridad mediante `SHA256SUMS.txt`.
 
-Ejemplo si ya sabes la ruta exacta:
-
-```bash
-xattr -cr /Applications/OpenTermX.app
-```
-
-Si macOS sigue pidiendo confirmacion, prueba abrirla una primera vez con clic derecho > `Open`.
-
-### Windows
-
-Descarga el instalador `.msi` o `setup.exe` y sigue el asistente.
+| Sistema Operativo | Arquitectura | Formatos disponibles |
+| :--- | :--- | :--- |
+| **Linux** (Ubuntu / Debian / otros) | `x86_64` | `.deb`, `.AppImage`, binario portable |
+| **macOS** (Apple Silicon) | `aarch64` | `.dmg` (instalador visual), binario portable |
+| **Windows** | `x86_64` | `setup.exe` (NSIS en Español / Inglés), binario portable `.exe` |
 
 ### Linux
 
-Si tu distribucion es compatible con paquetes Debian, usa el `.deb`.
-
-Si la release incluye `.AppImage`, puedes darle permisos y ejecutarla:
-
-```bash
-chmod +x OpenTermX.AppImage
-./OpenTermX.AppImage
-```
-
-En Linux, OpenTermX prepara una configuracion privada en
-`$XDG_CONFIG_HOME/fontconfig/opentermx/fonts.conf` (por defecto,
-`~/.config/fontconfig/opentermx/fonts.conf`) antes de iniciar GTK/WebKit.
-Conserva la configuracion de fuentes del sistema y del usuario, pero excluye
-las entradas locales marcadas por Fontconfig como `fontwrapper=WOFF` para evitar el bucle de
-[WebKitGTK/Skia 325185](https://bugs.webkit.org/show_bug.cgi?id=325185).
-La variable `FONTCONFIG_FILE` se establece solo en OpenTermX y sus procesos
-hijos; otras aplicaciones no cargan esta regla automaticamente. No se borran
-fuentes ni caches, y no se modifica el almacenamiento de credenciales.
-Una variable `FONTCONFIG_FILE` definida explicitamente por el usuario o el
-launcher tiene prioridad y desactiva esta configuracion automatica.
-
-## Ejecutar desde codigo
-
-### Requisitos
-
-- Node.js `20` o superior
-- npm `9` o superior
-- Rust y Cargo instalados
-- dependencias del sistema para Tauri 2 segun tu sistema operativo
-
-### Instalar dependencias
-
-```bash
-npm install
-```
-
-### Ejecutar la interfaz web
-
-```bash
-npm run dev
-```
-
-Luego abre:
-
-```text
-http://localhost:1420
-```
-
-### Ejecutar la app de escritorio con Tauri
-
-```bash
-npm run tauri dev
-```
-
-Si ya tienes `npm run dev` corriendo en otra terminal, `npm run tauri dev` reutiliza ese servidor en el puerto `1420`.
-
-## Prueba manual recomendada
-
-### Identidad SSH y zoom
-
-- La primera conexion SSH o SFTP solicita confirmar la huella SHA-256 del servidor. Comparala por un canal independiente con el administrador antes de aceptar. No se envia la contraseña antes de verificar la clave.
-- Las claves aceptadas se guardan en `known-hosts.sqlite3`, dentro del directorio de datos de OpenTermX que Tauri resuelve para cada sistema operativo. Terminal y SFTP comparten este almacen, independiente de las exportaciones de sesiones y del `known_hosts` de OpenSSH.
-- Si la clave cambia, la conexion se bloquea y muestra las huellas guardada y recibida. No se sustituye automaticamente ni se reintenta indefinidamente. Una rotacion legitima requiere verificar el cambio con el administrador; esta version no incluye una interfaz para sustituir claves guardadas.
-- `Ctrl +` / `Ctrl -` aumentan o reducen la letra; `Ctrl 0` restablece 13px. En macOS tambien se puede usar `Cmd`. Se admite el teclado numerico y `Ctrl =`. El tamaño se guarda, se comparte entre pestañas y tambien puede ajustarse desde el menu contextual.
-- El zoom conserva la sesion y ajusta las dimensiones del terminal remoto. `Ctrl+R` permite buscar en el historial de la shell; `Ctrl+Shift+R` reconecta manualmente, `Ctrl+Shift+C/V` copia/pega y `Ctrl+Shift+K` limpia la vista. `Ctrl+C` sin seleccion conserva su funcion de interrupcion remota.
-
-Comprobaciones focalizadas (sin ejecutar suites completas):
-
-```bash
-node --test scripts/terminal-security.test.mjs
-cargo test --manifest-path src-tauri/Cargo.toml --locked --lib host_keys::tests
-```
-
-El workflow `terminal-security.yml` ejecuta estas comprobaciones y el build web en Linux, Windows y macOS. No sustituye una prueba manual del WebView, el portapapeles y un servidor SSH real en cada plataforma.
-
-### Flujo general
-
-Antes de generar instaladores, conviene probar este flujo:
-
-1. Abre la app.
-2. Crea una credencial en el administrador.
-3. Crea una sesion nueva usando esa credencial o usuario y contraseña manual.
-4. Edita la sesion.
-5. Abre una pestaña de terminal y valida la autenticacion SSH.
-6. Crea un tunel si lo necesitas.
-7. Cierra y vuelve a abrir la app.
-8. Comprueba que sesiones, credenciales y tuneles siguen guardados.
-9. Cambia la ruta en el panel SFTP y refresca.
-
-## Si algo falla al ejecutar
-
-- Si falla `npm run dev`, revisa que el puerto `1420` no este ocupado.
-- Si falla `npm run tauri dev`, revisa que `cargo` y Rust esten instalados.
-- Si Tauri falla por dependencias del sistema, instala los prerequisitos oficiales para tu sistema operativo.
-- Si aparece un error de PostCSS o `tailwindcss`, normalmente faltan dependencias del frontend y se corrige con `npm install`.
-
-## Compilar instaladores
-
-Los bundles se generan en:
-
-```text
-src-tauri/target/release/bundle/
-```
-
-### macOS
-
-```bash
-npm install
-npm run tauri build -- --bundles app,dmg
-```
-
-Genera:
-
-- `.app`
-- `.dmg`
-
-Importante:
-
-- Este build de macOS no esta firmado.
-- Para abrirlo en otra Mac puede hacer falta ejecutar `xattr -cr` sobre `OpenTermX.app`.
+- **Debian / Ubuntu (`.deb`)**:
+  ```bash
+  sudo apt install ./OpenTermX_*.deb
+  ```
+- **Portable (`.AppImage`)**:
+  ```bash
+  chmod +x OpenTermX_*.AppImage
+  ./OpenTermX_*.AppImage
+  ```
 
 ### Windows
 
-```bash
-npm install
-npm run tauri build -- --bundles msi,nsis
-```
+Descarga y ejecuta `OpenTermX_*_setup.exe` (instalador NSIS con selector de idioma Español/Inglés), o usa directamente el ejecutable portable `.exe`.
 
-Genera:
+### macOS (Apple Silicon)
 
-- `.msi`
-- `setup.exe`
+1. Descarga y abre el archivo `.dmg`.
+2. Arrastra **OpenTermX** a la carpeta **Applications**.
 
-### Ubuntu / Linux
+> [!NOTE]
+> **Aviso de Gatekeeper en macOS:** Al no contar con una firma de pago del *Apple Developer Program*, macOS aplica cuarentena a las apps descargadas de internet y puede mostrar el aviso *"OpenTermX está dañado y no puede abrirse"*.
+>
+> Para habilitarlo una única vez después de copiarlo a `/Applications`, ejecuta en Terminal:
+> ```bash
+> xattr -cr /Applications/OpenTermX.app
+> ```
+> Luego ábrelo normalmente (si solicita confirmación adicional, ve a **Configuración del Sistema → Privacidad y seguridad → Abrir de todas formas**).
 
-```bash
-npm install
-npm run tauri build -- --bundles deb,appimage
-```
+---
 
-Genera:
+## Atajos de teclado
 
-- `.deb`
-- `.AppImage`
+| Acción | Linux / Windows | macOS |
+| :--- | :--- | :--- |
+| **Copiar selección** | `Ctrl + Shift + C` o `Ctrl + Insert` | `⌘ + C` |
+| **Pegar** | `Ctrl + Shift + V` o `Shift + Insert` | `⌘ + V` |
+| **Acercar texto (Zoom +)** | `Ctrl + +` / `Ctrl + =` / `Ctrl + Rueda arriba` | `⌘ + +` / `⌘ + Rueda arriba` |
+| **Alejar texto (Zoom -)** | `Ctrl + -` / `Ctrl + Rueda abajo` | `⌘ + -` / `⌘ + Rueda abajo` |
+| **Restablecer tamaño** | `Ctrl + 0` | `⌘ + 0` |
+| **Menú contextual** | Clic derecho sobre la terminal | Clic derecho sobre la terminal |
 
-## Publicacion automatica con GitHub Actions
+---
 
-El workflow esta en:
+## Arquitectura y stack
+
+OpenTermX es un único proyecto Rust sin dependencias de Node.js ni motores de navegador:
+
+| Componente | Crate / Tecnología |
+| :--- | :--- |
+| **Interfaz gráfica nativa** | [`iced 0.14`](https://iced.rs/) (`tokio`, `canvas`, `image`, `advanced`) |
+| **Emulador de terminal** | `iced_term` + `alacritty_terminal` (vendored en `vendor/iced_term/`) |
+| **Protocolo SSH & SFTP** | `ssh2` (`vendored-openssl` en Linux/macOS, `openssl-on-win32` en Windows) |
+| **Persistencia local** | `rusqlite` (SQLite embebido) |
+| **Actualizador seguro** | `ureq` (TLS/rustls) + `sha2` + `self-replace` |
+| **Empaquetado nativo** | `cargo-packager` (`.deb`, `.AppImage`, `.app`, `NSIS`) + `create-dmg` |
+
+<details>
+<summary><strong>Estructura del repositorio</strong></summary>
 
 ```text
-.github/workflows/release.yml
+OpenTermX/
+├── assets/                  # Logo e íconos multiplataforma (.png, .ico, .icns)
+├── database/                # Esquema SQLite (schema.sql)
+├── native/
+│   ├── main.rs              # Punto de entrada del binario `opentermx`
+│   ├── lib.rs               # Módulos del core
+│   ├── connection.rs        # Conexiones SSH y autenticación
+│   ├── host_keys.rs         # Verificación TOFU y almacén known-hosts
+│   ├── sftp.rs              # Cliente y transferencias SFTP
+│   ├── storage.rs           # Persistencia SQLite (sesiones y credenciales)
+│   ├── updater.rs           # Auto-actualizador multiplataforma con SHA-256
+│   ├── worker.rs            # Tareas asíncronas en segundo plano
+│   ├── models/              # Modelos de datos (Session, Credential, Transfer)
+│   └── ui/                  # Interfaz modular en iced
+│       ├── mod.rs           # Estado global, barra superior, eventos y atajos
+│       ├── theme.rs         # Tokens Claro/Oscuro y 6 temas de terminal
+│       ├── sidebar.rs       # Lista de sesiones, grupos, buscador y favoritos
+│       ├── workspace.rs     # Pestañas, toolbar y vista de terminal
+│       ├── explorer.rs      # Panel explorador SFTP
+│       ├── dialogs.rs       # Modales (sesión, credenciales, SFTP, updates)
+│       └── icons.rs         # Íconos vectoriales con iced::canvas
+├── packaging/               # Plantilla .desktop (Linux) y fondo .dmg (macOS)
+├── vendor/iced_term/        # Emulador de terminal adaptado (Numpad, zoom, cursor)
+├── build.rs                 # Recursos e ícono embebido en Windows
+└── Cargo.toml               # Configuración del paquete y cargo-packager
 ```
 
-Ese workflow:
+</details>
 
-- construye macOS, Windows y Ubuntu
-- publica un draft release en GitHub
-- adjunta los bundles generados por Tauri
-- deja el build de `AppImage` separado para que un fallo externo no bloquee el `.deb`
+---
 
-### Como usarlo
+## Desarrollo local
 
-1. Sube el proyecto a GitHub.
-2. Crea un tag con formato `v0.1.0`.
-3. Haz push del tag.
+### Requisitos
+
+- **Rust** (edición 2021, `rustc` y `cargo` recientes vía [rustup](https://rustup.rs/)).
+- En **Linux**, librerías de desarrollo básicas de ventana/gráficos y compilación C (`build-essential`, `pkg-config`, `libxkbcommon-dev`, `libwayland-dev` o `libx11-dev`). OpenSSL y SQLite se compilan embebidos automáticamente.
+
+### Comandos principales
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+# Clonar el repositorio
+git clone https://github.com/chipcrack/OpenTermX.git
+cd OpenTermX
+
+# Ejecutar en modo desarrollo
+cargo run --bin opentermx
+
+# Ejecutar la suite de pruebas
+cargo test --locked
+
+# Compilar binario optimizado de producción
+cargo build --release --bin opentermx
 ```
 
-## Notas tecnicas
+---
 
-- El terminal usa `@xterm/xterm` y `@xterm/addon-fit`.
-- `xterm` se carga por `dynamic import` para mantener el bundle inicial mas liviano.
-- Los iconos de Tauri estan en `src-tauri/icons/`.
-- Tauri usa `icon.icns` en macOS, `icon.ico` en Windows y PNGs en Linux.
-- Las credenciales se guardan localmente en SQLite y todavia no estan cifradas.
+## Almacenamiento de datos
+
+OpenTermX guarda toda tu configuración localmente en el directorio estándar de datos de tu sistema operativo, manteniendo **compatibilidad total** con bases de datos de versiones anteriores (`v0.1.x`):
+
+| Sistema Operativo | Ruta de datos |
+| :--- | :--- |
+| **Linux** | `~/.local/share/com.opentermx.desktop/` |
+| **macOS** | `~/Library/Application Support/com.opentermx.desktop/` |
+| **Windows** | `%APPDATA%\com.opentermx.desktop\` |
+
+Archivos almacenados:
+- `opentermx.sqlite3` — Sesiones y credenciales guardadas.
+- `known-hosts.sqlite3` — Huellas SHA-256 de servidores SSH verificados.
+- `native-preferences.json` — Tema de la app, tema de terminal y tamaño de fuente.
+
+---
+
+## Empaquetado y releases
+
+El proyecto incluye integración continua en [`.github/workflows/release.yml`](.github/workflows/release.yml) que compila automáticamente para **Linux**, **macOS (Apple Silicon)** y **Windows**, firma *ad-hoc* el bundle de macOS, genera `SHA256SUMS.txt` y construye las notas de la versión a partir de los commits.
+
+Para publicar una nueva versión:
+
+```bash
+git tag -a v0.2.3 -m "Resumen de la versión"
+git push origin v0.2.3
+```
+
+Para empaquetar localmente con [`cargo-packager`](https://github.com/crabnebula-dev/cargo-packager):
+
+```bash
+cargo install cargo-packager --locked
+cargo packager --release
+```
+
+---
+
+## Licencia
+
+Distribuido bajo licencia **MIT**. Consulta [`Cargo.toml`](Cargo.toml) para más información.
