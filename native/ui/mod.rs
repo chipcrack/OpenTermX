@@ -41,10 +41,25 @@ use self::icons::{icon, IconColor, IconKind};
 use self::theme::{font_medium, font_mono, font_mono_semibold, font_semibold};
 
 const APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app-icon.png");
+const JETBRAINS_MONO_REGULAR: &[u8] =
+    include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
+const JETBRAINS_MONO_BOLD: &[u8] =
+    include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf");
+const JETBRAINS_MONO_ITALIC: &[u8] =
+    include_bytes!("../../assets/fonts/JetBrainsMono-Italic.ttf");
+const JETBRAINS_MONO_BOLD_ITALIC: &[u8] =
+    include_bytes!("../../assets/fonts/JetBrainsMono-BoldItalic.ttf");
+const JETBRAINS_MONO_SEMIBOLD: &[u8] =
+    include_bytes!("../../assets/fonts/JetBrainsMono-SemiBold.ttf");
 
 pub fn run() -> iced::Result {
     let icon = iced::window::icon::from_file_data(APP_ICON_BYTES, None).ok();
     iced::application(App::new, App::update, App::view)
+        .font(JETBRAINS_MONO_REGULAR)
+        .font(JETBRAINS_MONO_BOLD)
+        .font(JETBRAINS_MONO_ITALIC)
+        .font(JETBRAINS_MONO_BOLD_ITALIC)
+        .font(JETBRAINS_MONO_SEMIBOLD)
         .title("OpenTermX")
         .theme(App::theme)
         .subscription(App::subscription)
@@ -525,7 +540,7 @@ impl App {
             font: iced_term::settings::FontSettings {
                 size: self.preferences.font_size.unwrap_or(13.0),
                 scale_factor: 1.4,
-                ..Default::default()
+                font_type: font_mono(),
             },
             theme: iced_term::settings::ThemeSettings::new(Box::new(term_theme.palette())),
             backend: iced_term::settings::BackendSettings {
@@ -536,16 +551,21 @@ impl App {
         };
         match Terminal::new(self.next_tab, settings) {
             Ok(terminal) => {
-                let task = TerminalView::focus(terminal.widget_id().clone());
+                let wid = terminal.widget_id().clone();
+                let term_id = self.next_tab;
+                let task = Task::batch([
+                    TerminalView::focus(wid.clone()),
+                    TerminalView::sync_size(wid, term_id).map(Message::Terminal),
+                ]);
                 self.tabs.push(Tab {
-                    id: self.next_tab,
+                    id: term_id,
                     session_id,
                     title: session.name.clone(),
                     terminal,
                     closed: false,
                     status: "Conectando…".into(),
                 });
-                self.active = Some(self.next_tab);
+                self.active = Some(term_id);
                 self.load_directory(None);
                 task
             }
@@ -609,7 +629,7 @@ impl App {
                 iced_term::settings::FontSettings {
                     size,
                     scale_factor: 1.4,
-                    ..Default::default()
+                    font_type: font_mono(),
                 },
             ));
         }
@@ -619,6 +639,15 @@ impl App {
     fn focus_active_terminal(&self) -> Task<Message> {
         if let Some(tab) = self.tabs.iter().find(|t| Some(t.id) == self.active) {
             TerminalView::focus(tab.terminal.widget_id().clone())
+        } else {
+            Task::none()
+        }
+    }
+
+    fn sync_active_terminal_size(&self) -> Task<Message> {
+        if let Some(tab) = self.tabs.iter().find(|t| Some(t.id) == self.active) {
+            TerminalView::sync_size(tab.terminal.widget_id().clone(), tab.id)
+                .map(Message::Terminal)
         } else {
             Task::none()
         }
@@ -902,10 +931,12 @@ impl App {
             Message::Sidebar => {
                 self.preferences.sidebar_hidden = !self.preferences.sidebar_hidden;
                 self.save_preferences();
+                return self.sync_active_terminal_size();
             }
             Message::Sftp => {
                 self.sftp_visible = !self.sftp_visible;
                 self.load_directory(None);
+                return self.sync_active_terminal_size();
             }
             Message::CheckUpdates => self.check_updates(true),
             Message::OpenUpdateDialog => {
@@ -935,7 +966,11 @@ impl App {
                 self.active = Some(id);
                 self.load_directory(None);
                 if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
-                    return TerminalView::focus(t.terminal.widget_id().clone());
+                    let wid = t.terminal.widget_id().clone();
+                    return Task::batch([
+                        TerminalView::focus(wid.clone()),
+                        TerminalView::sync_size(wid, t.id).map(Message::Terminal),
+                    ]);
                 }
             }
             Message::Close(id) => {
@@ -1943,18 +1978,25 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let mut body = row![].spacing(6).height(Length::Fill);
+        let workspace_pane = stack![workspace::view(self), sidebar::sidebar_rail(self)]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        let mut body = row![]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill);
         if !self.preferences.sidebar_hidden {
             body = body.push(sidebar::view(self));
         }
-        body = body.push(sidebar::sidebar_rail(self));
-        body = body.push(workspace::view(self));
+        body = body.push(workspace_pane);
         if self.sftp_visible {
             body = body.push(explorer::view(self));
         }
 
         let mut layout = column![self.topbar_view(), body]
             .spacing(8)
+            .width(Length::Fill)
             .height(Length::Fill);
 
         if self.transfer.is_some() {

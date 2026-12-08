@@ -1,6 +1,6 @@
 [package]
 name = "opentermx-native"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "OpenTermX — native Rust SSH and SFTP workspace"
 license = "MIT"

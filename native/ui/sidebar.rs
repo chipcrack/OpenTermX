@@ -16,17 +16,17 @@ pub fn sidebar_rail(app: &App) -> Element<'_, Message> {
     };
     container(
         button(
-            container(icon(chevron, 13.0, IconColor::Dim))
+            container(icon(chevron, 11.0, IconColor::Dim))
                 .center_x(Length::Fill)
                 .center_y(Length::Fill),
         )
         .on_press(Message::Sidebar)
-        .width(16)
-        .height(56)
+        .width(14)
+        .height(48)
         .padding(0)
         .style(theme::sidebar_rail_button),
     )
-    .width(16)
+    .width(Length::Shrink)
     .height(Length::Fill)
     .center_y(Length::Fill)
     .into()

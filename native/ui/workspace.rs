@@ -10,7 +10,10 @@ use super::{App, Message};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let tab_bar = tab_strip(app);
-    let mut body = column![tab_bar, theme::hairline_h()].spacing(0);
+    let mut body = column![tab_bar, theme::hairline_h()]
+        .spacing(0)
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     if let Some(tab) = app.tabs.iter().find(|t| Some(t.id) == app.active) {
         let session = app.sessions.iter().find(|s| s.id == tab.session_id);
@@ -184,9 +187,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         body = body.push(
             mouse_area(
                 container(TerminalView::show(&tab.terminal).map(Message::Terminal))
-                    .padding([10, 12])
+                    .padding(iced::Padding {
+                        top: 10.0,
+                        right: 12.0,
+                        bottom: 10.0,
+                        left: 16.0,
+                    })
                     .width(Length::Fill)
                     .height(Length::Fill)
+                    .clip(true)
                     .style(theme::terminal_surface_for(app.active_terminal_theme())),
             )
             .on_right_press(Message::OpenTerminalMenu),

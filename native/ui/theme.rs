@@ -44,16 +44,18 @@ pub fn font_semibold() -> Font {
     }
 }
 
+pub const TERMINAL_FONT_FAMILY: &str = "JetBrains Mono";
+
 pub fn font_mono() -> Font {
     Font {
-        family: Family::Monospace,
+        family: Family::Name(TERMINAL_FONT_FAMILY),
         ..Font::DEFAULT
     }
 }
 
 pub fn font_mono_semibold() -> Font {
     Font {
-        family: Family::Monospace,
+        family: Family::Name(TERMINAL_FONT_FAMILY),
         weight: Weight::Semibold,
         ..Font::DEFAULT
     }
@@ -957,12 +959,21 @@ pub fn sidebar_rail_button(theme: &Theme, status: button::Status) -> button::Sty
         button::Status::Hovered | button::Status::Pressed => {
             (c.accent_soft, c.accent_border, c.accent)
         }
-        _ => (c.surface, c.border, c.text_dim),
+        _ => (with_alpha(c.surface_elevated, 0.85), c.border_strong, c.text_dim),
     };
     button::Style {
         background: Some(bg.into()),
         text_color: txt,
-        border: border(brd, 999.0),
+        border: Border {
+            color: brd,
+            width: 1.0,
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 8.0,
+                bottom_right: 8.0,
+                bottom_left: 0.0,
+            },
+        },
         shadow: panel_shadow(c),
         snap: true,
     }

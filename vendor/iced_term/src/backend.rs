@@ -28,6 +28,7 @@ const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|http
 pub enum Command {
     Write(Vec<u8>),
     Scroll(i32),
+    ScrollTo(usize),
     Resize(Option<Size<f32>>, Option<Size<f32>>),
     SelectStart(SelectionType, (f32, f32)),
     SelectUpdate((f32, f32)),
@@ -83,6 +84,7 @@ pub struct TerminalSize {
     num_lines: u16,
     layout_width: f32,
     layout_height: f32,
+    has_layout_size: bool,
 }
 
 impl Default for TerminalSize {
@@ -94,6 +96,7 @@ impl Default for TerminalSize {
             num_lines: 50,
             layout_width: 80.0,
             layout_height: 50.0,
+            has_layout_size: false,
         }
     }
 }
@@ -214,6 +217,17 @@ impl Backend {
             },
             Command::Scroll(delta) => {
                 self.scroll(&mut term, delta);
+            },
+            Command::ScrollTo(target_offset) => {
+                if !term.mode().contains(TermMode::ALT_SCREEN) {
+                    let current = term.grid().display_offset();
+                    let max_offset = term.grid().history_size();
+                    let clamped = target_offset.min(max_offset);
+                    let delta = clamped as i32 - current as i32;
+                    if delta != 0 {
+                        term.grid_mut().scroll_display(Scroll::Delta(delta));
+                    }
+                }
             },
             Command::Resize(layout_size, font_measure) => {
                 self.resize(&mut term, layout_size, font_measure);
@@ -428,11 +442,16 @@ impl Backend {
         if let Some(size) = layout_size {
             self.size.layout_height = size.height;
             self.size.layout_width = size.width;
+            self.size.has_layout_size = true;
         };
 
         if let Some(size) = font_measure {
-            self.size.cell_height = size.height as u16;
-            self.size.cell_width = size.width as u16;
+            self.size.cell_height = size.height.round().max(1.0) as u16;
+            self.size.cell_width = size.width.round().max(1.0) as u16;
+        }
+
+        if !self.size.has_layout_size {
+            return;
         }
 
         let lines = (self.size.layout_height / self.size.cell_height as f32)

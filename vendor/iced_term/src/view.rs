@@ -4,6 +4,7 @@ use crate::backend::{
 use crate::bindings::{BindingAction, BindingsLayout, InputKind};
 use crate::terminal::{Event, Terminal};
 use crate::theme::TerminalStyle;
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Point as TerminalGridPoint;
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::{cell, TermMode};
@@ -11,7 +12,7 @@ use alacritty_terminal::vte::ansi::{self as ansi, NamedColor};
 use iced::alignment::Vertical;
 use iced::font::{Style as FontStyle, Weight as FontWeight};
 use iced::mouse::{Cursor, ScrollDelta};
-use iced::widget::canvas::{Path, Text};
+use iced::widget::canvas::{Frame, Path, Text};
 use iced::widget::container;
 use iced::{Color, Element, Length, Point, Rectangle, Size, Theme};
 use iced_core::clipboard::Kind as ClipboardKind;
@@ -22,6 +23,82 @@ use iced_core::widget::operation::{self, Focusable};
 use iced_graphics::core::widget::{tree, Tree};
 use iced_graphics::core::Widget;
 use iced_graphics::geometry::Stroke;
+
+const SCROLLBAR_TRACK_WIDTH: f32 = 12.0;
+const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
+const SCROLLBAR_THUMB_HOVER_WIDTH: f32 = 8.0;
+const SCROLLBAR_PADDING_Y: f32 = 4.0;
+const SCROLLBAR_MIN_THUMB_HEIGHT: f32 = 28.0;
+
+#[derive(Debug, Clone, Copy)]
+struct ScrollbarMetrics {
+    track_x: f32,
+    track_y: f32,
+    track_width: f32,
+    track_height: f32,
+    thumb_y: f32,
+    thumb_height: f32,
+    history_size: usize,
+}
+
+impl ScrollbarMetrics {
+    fn compute(bounds: Rectangle, content: &RenderableContent) -> Option<Self> {
+        if content.terminal_mode.contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let history_size = content.grid.history_size();
+        if history_size == 0 || bounds.width <= SCROLLBAR_TRACK_WIDTH {
+            return None;
+        }
+        let screen_lines = content.grid.screen_lines().max(1);
+        let total_lines = (history_size + screen_lines) as f32;
+        let track_height = (bounds.height - SCROLLBAR_PADDING_Y * 2.0).max(1.0);
+        let thumb_height = (track_height * (screen_lines as f32 / total_lines))
+            .clamp(SCROLLBAR_MIN_THUMB_HEIGHT.min(track_height), track_height);
+        let scrollable_travel = (track_height - thumb_height).max(0.0);
+        let display_offset = content.grid.display_offset().min(history_size);
+        let progress_from_top =
+            1.0 - (display_offset as f32 / history_size as f32);
+        let track_y = bounds.y + SCROLLBAR_PADDING_Y;
+        let thumb_y = track_y + progress_from_top * scrollable_travel;
+        let track_x = bounds.x + bounds.width - SCROLLBAR_TRACK_WIDTH;
+
+        Some(Self {
+            track_x,
+            track_y,
+            track_width: SCROLLBAR_TRACK_WIDTH,
+            track_height,
+            thumb_y,
+            thumb_height,
+            history_size,
+        })
+    }
+
+    fn contains_track(&self, point: Point) -> bool {
+        point.x >= self.track_x
+            && point.x <= self.track_x + self.track_width
+            && point.y >= self.track_y
+            && point.y <= self.track_y + self.track_height
+    }
+
+    fn contains_thumb(&self, point: Point) -> bool {
+        point.x >= self.track_x
+            && point.x <= self.track_x + self.track_width
+            && point.y >= self.thumb_y
+            && point.y <= self.thumb_y + self.thumb_height
+    }
+
+    fn offset_for_thumb_y(&self, thumb_y: f32) -> usize {
+        let scrollable_travel = (self.track_height - self.thumb_height).max(0.0);
+        if scrollable_travel <= f32::EPSILON {
+            return 0;
+        }
+        let clamped =
+            thumb_y.clamp(self.track_y, self.track_y + scrollable_travel);
+        let progress_from_top = (clamped - self.track_y) / scrollable_travel;
+        ((1.0 - progress_from_top) * self.history_size as f32).round() as usize
+    }
+}
 
 pub struct TerminalView<'a> {
     term: &'a Terminal,
@@ -40,6 +117,59 @@ impl<'a> TerminalView<'a> {
         id: iced::widget::Id,
     ) -> iced::Task<Message> {
         iced::widget::operation::focus(id)
+    }
+
+    pub fn sync_size(id: iced::widget::Id, term_id: u64) -> iced::Task<Event> {
+        struct FindTerminalBounds {
+            target: iced::widget::Id,
+            found: Option<Size<f32>>,
+        }
+
+        impl operation::Operation<Size<f32>> for FindTerminalBounds {
+            fn container(
+                &mut self,
+                _id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+            ) {
+            }
+
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn operation::Operation<Size<f32>>),
+            ) {
+                operate(self);
+            }
+
+            fn focusable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: Rectangle,
+                _state: &mut dyn Focusable,
+            ) {
+                if id == Some(&self.target) {
+                    self.found = Some(bounds.size());
+                }
+            }
+
+            fn finish(&self) -> operation::Outcome<Size<f32>> {
+                match self.found {
+                    Some(size) => operation::Outcome::Some(size),
+                    None => operation::Outcome::None,
+                }
+            }
+        }
+
+        iced::advanced::widget::operate(FindTerminalBounds {
+            target: id,
+            found: None,
+        })
+        .map(move |layout_size| {
+            let term_size = Size::new(
+                (layout_size.width - SCROLLBAR_TRACK_WIDTH).max(1.0),
+                layout_size.height,
+            );
+            Event::BackendCall(term_id, Command::Resize(Some(term_size), None))
+        })
     }
 
     fn is_cursor_in_layout(
@@ -79,8 +209,12 @@ impl<'a> TerminalView<'a> {
         let layout_size = layout.bounds().size();
         if state.size != layout_size {
             state.size = layout_size;
+            let term_size = Size::new(
+                (layout_size.width - SCROLLBAR_TRACK_WIDTH).max(1.0),
+                layout_size.height,
+            );
             let cmd = Command::Resize(
-                Some(layout_size),
+                Some(term_size),
                 Some(self.term.font.measure),
             );
             shell.publish(Event::BackendCall(self.term.id, cmd));
@@ -483,8 +617,13 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
         _style: &iced::advanced::renderer::Style,
         layout: iced::advanced::Layout,
         _cursor: Cursor,
-        viewport: &Rectangle,
+        _viewport: &Rectangle,
     ) {
+        let bounds = layout.bounds();
+        if bounds.width < 1.0 || bounds.height < 1.0 {
+            return;
+        }
+
         let state = tree.state.downcast_ref::<TerminalViewState>();
         let content = self.term.backend.renderable_content();
         let term_size = content.terminal_size;
@@ -492,10 +631,8 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
         let cell_height = term_size.cell_height as f32;
         let font_size = self.term.font.size;
         let font_scale_factor = self.term.font.scale_factor;
-        let layout_offset_x = layout.position().x;
-        let layout_offset_y = layout.position().y;
 
-        let geom = self.term.cache.draw(renderer, viewport.size(), |frame| {
+        let geom = self.term.cache.draw(renderer, bounds.size(), |frame| {
             // Precompute constants used in the inner loop
             let display_offset = content.grid.display_offset() as f32;
             let cell_size = Size::new(cell_width, cell_height);
@@ -512,14 +649,13 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
             let mut bg_batch_rect = BackgroundRect::default();
 
             for indexed in content.grid.display_iter() {
-                // Compute per-cell geometry cheaply
+                // Compute per-cell geometry cheaply in local widget coordinates
                 let line = indexed.point.line.0;
                 let col = indexed.point.column.0 as f32;
 
                 // Resolve position point for this cell
-                let x = layout_offset_x + (col * cell_width);
-                let y = layout_offset_y
-                    + (((line as f32) + display_offset) * cell_height);
+                let x = col * cell_width;
+                let y = ((line as f32) + display_offset) * cell_height;
                 let cell_center_y = y + half_h;
                 let cell_center_x = x + half_w;
 
@@ -541,8 +677,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     last_line = Some(line);
                     bg_batch_rect = BackgroundRect::default()
                         .with_cell_height(cell_height)
-                        .with_display_offset(display_offset)
-                        .with_layout_offset_y(layout_offset_y);
+                        .with_display_offset(display_offset);
                 }
 
                 // Handle dim, inverse, and selected text
@@ -587,7 +722,6 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                         bg_batch_rect = BackgroundRect::default()
                             .with_cell_height(cell_height)
                             .with_display_offset(display_offset)
-                            .with_layout_offset_y(layout_offset_y)
                             .activate()
                             .with_color(bg)
                             .with_start_x(x)
@@ -599,8 +733,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
                     bg_batch_rect = BackgroundRect::default()
                         .with_cell_height(cell_height)
-                        .with_display_offset(display_offset)
-                        .with_layout_offset_y(layout_offset_y);
+                        .with_display_offset(display_offset);
                 }
 
                 // Draw hovered hyperlink underline (rare; keep per-cell for correctness)
@@ -635,7 +768,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     let beam_height = (cell_size.height - inset_y * 2.0).max(2.0);
                     if state.is_focused() {
                         let glow = Path::rounded_rectangle(
-                            Point::new((x - 1.5).max(layout_offset_x), y + inset_y),
+                            Point::new((x - 1.5).max(0.0), y + inset_y),
                             Size::new(beam_width + 3.0, beam_height),
                             2.0.into(),
                         );
@@ -697,7 +830,62 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
         });
 
         use iced::advanced::graphics::geometry::Renderer as _;
-        renderer.draw_geometry(geom);
+        use iced::advanced::Renderer as _;
+
+        renderer.with_layer(bounds, |renderer| {
+            renderer.with_translation(
+                iced::Vector::new(bounds.x, bounds.y),
+                |renderer| {
+                    renderer.draw_geometry(geom);
+
+                    let local_bounds = Rectangle::new(Point::ORIGIN, bounds.size());
+                    if let Some(sb) =
+                        ScrollbarMetrics::compute(local_bounds, content)
+                    {
+                        let mut frame = Frame::new(renderer, bounds.size());
+                        let fg = self
+                            .term
+                            .theme
+                            .get_color(ansi::Color::Named(NamedColor::Foreground));
+                        let is_dragging = state.scrollbar_drag.is_some();
+                        let is_hovered = state.scrollbar_hovered || is_dragging;
+
+                        if is_hovered {
+                            let track_w = sb.track_width - 4.0;
+                            let track = Path::rounded_rectangle(
+                                Point::new(sb.track_x + 2.0, sb.track_y),
+                                Size::new(track_w, sb.track_height),
+                                (track_w * 0.5).into(),
+                            );
+                            frame.fill(&track, Color { a: 0.08, ..fg });
+                        }
+
+                        let thumb_w = if is_hovered {
+                            SCROLLBAR_THUMB_HOVER_WIDTH
+                        } else {
+                            SCROLLBAR_THUMB_WIDTH
+                        };
+                        let thumb_x =
+                            sb.track_x + (sb.track_width - thumb_w) * 0.5;
+                        let thumb_alpha = if is_dragging {
+                            0.68
+                        } else if is_hovered {
+                            0.48
+                        } else {
+                            0.28
+                        };
+                        let thumb = Path::rounded_rectangle(
+                            Point::new(thumb_x, sb.thumb_y),
+                            Size::new(thumb_w, sb.thumb_height),
+                            (thumb_w * 0.5).into(),
+                        );
+                        frame.fill(&thumb, Color { a: thumb_alpha, ..fg });
+
+                        renderer.draw_geometry(frame.into_geometry());
+                    }
+                },
+            );
+        });
     }
 
     fn update(
@@ -716,6 +904,82 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
         let is_cursor_in_layout = self.is_cursor_in_layout(cursor, layout);
         self.handle_focus(event, state, is_cursor_in_layout);
+
+        if let iced::Event::Mouse(mouse_event) = event {
+            let sb = ScrollbarMetrics::compute(
+                layout.bounds(),
+                self.term.backend.renderable_content(),
+            );
+            match mouse_event {
+                iced_core::mouse::Event::ButtonPressed(
+                    iced_core::mouse::Button::Left,
+                ) => {
+                    if let (Some(sb), Some(pos)) = (sb, cursor.position()) {
+                        if sb.contains_track(pos) {
+                            if sb.contains_thumb(pos) {
+                                state.scrollbar_drag = Some(pos.y - sb.thumb_y);
+                            } else {
+                                let target_thumb_y =
+                                    pos.y - sb.thumb_height * 0.5;
+                                let offset =
+                                    sb.offset_for_thumb_y(target_thumb_y);
+                                state.scrollbar_drag =
+                                    Some(sb.thumb_height * 0.5);
+                                shell.publish(Event::BackendCall(
+                                    self.term.id,
+                                    Command::ScrollTo(offset),
+                                ));
+                            }
+                            state.scrollbar_hovered = true;
+                            shell.capture_event();
+                            shell.request_redraw();
+                            return;
+                        }
+                    }
+                },
+                iced_core::mouse::Event::CursorMoved { position } => {
+                    if let Some(grab_offset) = state.scrollbar_drag {
+                        if let Some(sb) = sb {
+                            let offset =
+                                sb.offset_for_thumb_y(position.y - grab_offset);
+                            shell.publish(Event::BackendCall(
+                                self.term.id,
+                                Command::ScrollTo(offset),
+                            ));
+                        }
+                        shell.capture_event();
+                        return;
+                    }
+                    let hovered = is_cursor_in_layout
+                        && sb.is_some_and(|m| m.contains_track(*position));
+                    if hovered != state.scrollbar_hovered {
+                        state.scrollbar_hovered = hovered;
+                        shell.request_redraw();
+                    }
+                },
+                iced_core::mouse::Event::ButtonReleased(
+                    iced_core::mouse::Button::Left,
+                ) => {
+                    if state.scrollbar_drag.is_some() {
+                        state.scrollbar_drag = None;
+                        state.scrollbar_hovered = is_cursor_in_layout
+                            && cursor.position().is_some_and(|pos| {
+                                sb.is_some_and(|m| m.contains_track(pos))
+                            });
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                },
+                iced_core::mouse::Event::CursorLeft => {
+                    if state.scrollbar_hovered {
+                        state.scrollbar_hovered = false;
+                        shell.request_redraw();
+                    }
+                },
+                _ => {},
+            }
+        }
 
         let commands = match event {
             iced::Event::Mouse(mouse_event) if is_cursor_in_layout => self
@@ -755,6 +1019,12 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
         _renderer: &iced::Renderer,
     ) -> iced_core::mouse::Interaction {
         let state = tree.state.downcast_ref::<TerminalViewState>();
+        if state.scrollbar_drag.is_some() {
+            return iced_core::mouse::Interaction::Grabbing;
+        }
+        if state.scrollbar_hovered {
+            return iced_core::mouse::Interaction::Pointer;
+        }
         let mut cursor_mode = iced_core::mouse::Interaction::Idle;
         let terminal_mode =
             self.term.backend.renderable_content().terminal_mode;
@@ -784,6 +1054,8 @@ struct TerminalViewState {
     is_dragged: bool,
     last_click: Option<mouse::Click>,
     scroll_pixels: f32,
+    scrollbar_hovered: bool,
+    scrollbar_drag: Option<f32>,
     keyboard_modifiers: Modifiers,
     size: Size<f32>,
     mouse_position_on_grid: TerminalGridPoint,
@@ -796,6 +1068,8 @@ impl TerminalViewState {
             is_dragged: false,
             last_click: None,
             scroll_pixels: 0.0,
+            scrollbar_hovered: false,
+            scrollbar_drag: None,
             keyboard_modifiers: Modifiers::empty(),
             size: Size::from([0.0, 0.0]),
             mouse_position_on_grid: TerminalGridPoint::default(),
@@ -827,7 +1101,6 @@ impl operation::Focusable for TerminalViewState {
 struct BackgroundRect {
     display_offset: f32,
     cell_height: f32,
-    layout_offset_y: f32,
     is_active: bool,
     color: Color,
     start_x: f32,
@@ -842,11 +1115,6 @@ impl BackgroundRect {
 
     fn with_cell_height(mut self, value: f32) -> Self {
         self.cell_height = value;
-        self
-    }
-
-    fn with_layout_offset_y(mut self, value: f32) -> Self {
-        self.layout_offset_y = value;
         self
     }
 
@@ -871,8 +1139,7 @@ impl BackgroundRect {
     }
 
     fn build(&self, line: i32) -> Path {
-        let flush_y = self.layout_offset_y
-            + ((line as f32 + self.display_offset) * self.cell_height);
+        let flush_y = (line as f32 + self.display_offset) * self.cell_height;
         Path::rectangle(
             Point::new(self.start_x, flush_y),
             Size::new(self.width, self.cell_height),
