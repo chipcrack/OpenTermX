@@ -331,14 +331,20 @@ fn tab_strip(app: &App) -> Element<'_, Message> {
         );
     }
 
+    let scroll_id = app.tab_strip_scroll_id.clone();
+
     container(
         row![
-            scrollable(tabs)
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::new().width(4).scroller_width(4),
-                ))
-                .style(theme::slim_scrollable)
-                .width(Length::Fill),
+            mouse_area(
+                scrollable(tabs)
+                    .id(scroll_id.clone())
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(4).scroller_width(4),
+                    ))
+                    .style(theme::slim_scrollable)
+                    .width(Length::Fill),
+            )
+            .on_scroll(move |delta| Message::ScrollHorizontal(scroll_id.clone(), delta)),
             button(icon(IconKind::Plus, 13.0, IconColor::Soft))
                 .on_press(Message::NewSession)
                 .padding([6, 7])

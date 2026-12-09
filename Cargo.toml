@@ -1,6 +1,6 @@
 [package]
 name = "opentermx-native"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 description = "OpenTermX — native Rust SSH and SFTP workspace"
 license = "MIT"
@@ -11,6 +11,10 @@ path = "native/lib.rs"
 [[bin]]
 name = "opentermx"
 path = "native/main.rs"
+
+[[bin]]
+name = "opentermx-worker"
+path = "native/worker_main.rs"
 
 [dependencies]
 aes-gcm = "0.10"
@@ -55,6 +59,10 @@ identifier = "com.opentermx.desktop"
 publisher = "Angelo Lopez Torrico"
 copyright = "Copyright © 2026 Angelo Lopez Torrico"
 category = "DeveloperTool"
+binaries = [
+  { path = "opentermx", main = true },
+  { path = "opentermx-worker", main = false },
+]
 icons = [
   "assets/icons/32x32.png",
   "assets/icons/64x64.png",

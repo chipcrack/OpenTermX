@@ -1,4 +1,7 @@
-use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input, Space};
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, pick_list, row, scrollable, text, text_input,
+    Space,
+};
 use iced::{Alignment, Element, Length};
 use opentermx_native::sftp::Conflict;
 
@@ -84,7 +87,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding([7, 10])
         .style(theme::field_style);
 
-    let breadcrumbs = build_breadcrumbs(&app.remote_path, available);
+    let breadcrumbs = build_breadcrumbs(&app.remote_path, available, app.crumbs_scroll_id.clone());
 
     let transfer_card = container(
         column![
@@ -410,7 +413,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-fn build_breadcrumbs<'a>(remote_path: &str, available: bool) -> Option<Element<'a, Message>> {
+fn build_breadcrumbs<'a>(
+    remote_path: &str,
+    available: bool,
+    scroll_id: iced::widget::Id,
+) -> Option<Element<'a, Message>> {
     if remote_path.is_empty() {
         return None;
     }
@@ -437,12 +444,16 @@ fn build_breadcrumbs<'a>(remote_path: &str, available: bool) -> Option<Element<'
     }
 
     Some(
-        scrollable(crumbs)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(3).scroller_width(3),
-            ))
-            .style(theme::slim_scrollable)
-            .width(Length::Fill)
-            .into(),
+        mouse_area(
+            scrollable(crumbs)
+                .id(scroll_id.clone())
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(3).scroller_width(3),
+                ))
+                .style(theme::slim_scrollable)
+                .width(Length::Fill),
+        )
+        .on_scroll(move |delta| Message::ScrollHorizontal(scroll_id.clone(), delta))
+        .into(),
     )
 }

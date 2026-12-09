@@ -727,4 +727,48 @@ mod tests {
         assert_eq!(a.name, "OpenTermX_0.2.0_amd64.AppImage");
         assert_eq!(strat, InstallStrategy::SelfReplace);
     }
+
+    #[test]
+    fn installer_only_release_selects_native_packages() {
+        let installer_assets = vec![
+            GithubAsset {
+                name: "OpenTermX_0.2.6_x64-setup.exe".into(),
+                browser_download_url: "https://github.com/chipcrack/OpenTermX/releases/download/v0.2.6/OpenTermX_0.2.6_x64-setup.exe".into(),
+                size: 15_000_000,
+            },
+            GithubAsset {
+                name: "OpenTermX_0.2.6_aarch64.dmg".into(),
+                browser_download_url: "https://github.com/chipcrack/OpenTermX/releases/download/v0.2.6/OpenTermX_0.2.6_aarch64.dmg".into(),
+                size: 16_000_000,
+            },
+            GithubAsset {
+                name: "OpenTermX_0.2.6_amd64.deb".into(),
+                browser_download_url: "https://github.com/chipcrack/OpenTermX/releases/download/v0.2.6/OpenTermX_0.2.6_amd64.deb".into(),
+                size: 14_000_000,
+            },
+            GithubAsset {
+                name: "OpenTermX_0.2.6_amd64.AppImage".into(),
+                browser_download_url: "https://github.com/chipcrack/OpenTermX/releases/download/v0.2.6/OpenTermX_0.2.6_amd64.AppImage".into(),
+                size: 14_500_000,
+            },
+        ];
+
+        let (a, strat) =
+            select_platform_asset(&installer_assets, "windows", "x86_64", true, None, false)
+                .unwrap();
+        assert_eq!(a.name, "OpenTermX_0.2.6_x64-setup.exe");
+        assert_eq!(strat, InstallStrategy::RunInstaller);
+
+        let (a, strat) =
+            select_platform_asset(&installer_assets, "macos", "aarch64", true, None, false)
+                .unwrap();
+        assert_eq!(a.name, "OpenTermX_0.2.6_aarch64.dmg");
+        assert_eq!(strat, InstallStrategy::RunInstaller);
+
+        let (a, strat) =
+            select_platform_asset(&installer_assets, "linux", "x86_64", true, None, false)
+                .unwrap();
+        assert_eq!(a.name, "OpenTermX_0.2.6_amd64.deb");
+        assert_eq!(strat, InstallStrategy::RunInstaller);
+    }
 }

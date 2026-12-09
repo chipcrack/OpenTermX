@@ -17,17 +17,14 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-22.04
             arch: x86_64
-            bin_asset: opentermx-linux-x86_64
             formats: deb,appimage
           - name: macos-apple-silicon
             os: macos-latest
             arch: aarch64
-            bin_asset: opentermx-macos-aarch64
             formats: dmg
           - name: windows-x86_64
             os: windows-latest
             arch: x86_64
-            bin_asset: opentermx-windows-x86_64.exe
             formats: nsis
 
     runs-on: ${{ matrix.os }}
@@ -77,8 +74,8 @@ jobs:
       - name: Run unit tests
         run: cargo test --locked
 
-      - name: Build native release binary
-        run: cargo build --release --locked --bin opentermx
+      - name: Build native release binaries
+        run: cargo build --release --locked --bins
 
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
@@ -91,13 +88,6 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           mkdir -p release-artifacts
-          BIN_EXT=""
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            BIN_EXT=".exe"
-          fi
-
-          # Standalone binary for in-place self-update
-          cp "target/release/opentermx${BIN_EXT}" "release-artifacts/${{ matrix.bin_asset }}"
 
           # Build platform installers with embedded icons
           if [ "${{ runner.os }}" = "Linux" ]; then

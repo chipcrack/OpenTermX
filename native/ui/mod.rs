@@ -161,6 +161,7 @@ pub enum Message {
     Open(String),
     Activate(u64),
     Close(u64),
+    ScrollHorizontal(iced::widget::Id, ScrollDelta),
     Reconnect,
     Zoom(i32),
     NewSession,
@@ -300,6 +301,8 @@ pub struct App {
     pub(crate) credentials: Vec<CredentialRecord>,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<u64>,
+    pub(crate) tab_strip_scroll_id: iced::widget::Id,
+    pub(crate) crumbs_scroll_id: iced::widget::Id,
     next_tab: u64,
     pub(crate) query: String,
     pub(crate) collapsed_groups: BTreeSet<String>,
@@ -386,6 +389,8 @@ impl App {
             credentials: vec![],
             tabs: vec![],
             active: None,
+            tab_strip_scroll_id: iced::widget::Id::unique(),
+            crumbs_scroll_id: iced::widget::Id::unique(),
             next_tab: 0,
             query: String::new(),
             collapsed_groups: BTreeSet::new(),
@@ -534,6 +539,7 @@ impl App {
                 return Task::none();
             }
         };
+        let (program, args) = resolve_worker_command(&executable, &session_id);
         self.next_tab += 1;
         let term_theme = self.active_terminal_theme();
         let settings = iced_term::settings::Settings {
@@ -544,8 +550,8 @@ impl App {
             },
             theme: iced_term::settings::ThemeSettings::new(Box::new(term_theme.palette())),
             backend: iced_term::settings::BackendSettings {
-                program: executable.to_string_lossy().into_owned(),
-                args: vec!["--ssh-worker".into(), session_id.clone()],
+                program,
+                args,
                 ..Default::default()
             },
         };
@@ -556,6 +562,7 @@ impl App {
                 let task = Task::batch([
                     TerminalView::focus(wid.clone()),
                     TerminalView::sync_size(wid, term_id).map(Message::Terminal),
+                    iced::widget::operation::snap_to_end(self.tab_strip_scroll_id.clone()),
                 ]);
                 self.tabs.push(Tab {
                     id: term_id,
@@ -962,6 +969,26 @@ impl App {
             }
             Message::SetFavoritesOnly(value) => self.favorites_only = value,
             Message::Open(id) => return self.open_tab(id),
+            Message::ScrollHorizontal(id, delta) => {
+                if !self.modifiers.command() {
+                    let dx = match delta {
+                        ScrollDelta::Lines { x, y } => {
+                            let primary = if y.abs() > 0.0 { y } else { x };
+                            -primary * 60.0
+                        }
+                        ScrollDelta::Pixels { x, y } => {
+                            let primary = if y.abs() > 0.0 { y } else { x };
+                            -primary
+                        }
+                    };
+                    if dx.abs() > f32::EPSILON {
+                        return iced::widget::operation::scroll_by(
+                            id,
+                            scrollable::AbsoluteOffset { x: dx, y: 0.0 },
+                        );
+                    }
+                }
+            }
             Message::Activate(id) => {
                 self.active = Some(id);
                 self.load_directory(None);
@@ -2236,6 +2263,28 @@ impl App {
 
         stack![backdrop, positioned_menu].into()
     }
+}
+
+fn resolve_worker_command(executable: &std::path::Path, session_id: &str) -> (String, Vec<String>) {
+    let worker_name = if cfg!(windows) {
+        "opentermx-worker.exe"
+    } else {
+        "opentermx-worker"
+    };
+    if let Some(worker_path) = executable
+        .parent()
+        .map(|dir| dir.join(worker_name))
+        .filter(|path| path.is_file())
+    {
+        return (
+            worker_path.to_string_lossy().into_owned(),
+            vec!["--ssh-worker".into(), session_id.to_owned()],
+        );
+    }
+    (
+        executable.to_string_lossy().into_owned(),
+        vec!["--ssh-worker".into(), session_id.to_owned()],
+    )
 }
 
 fn confirm(title: &str, description: &str) -> bool {
